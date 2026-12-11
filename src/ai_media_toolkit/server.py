@@ -1242,6 +1242,27 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return done("audio_batch", {"operations": operations}, paths, outs, errors=errors)
 
     @mcp.tool()
+    def audio_noise_reduction(input: str, noise_start: Optional[float] = None, noise_end: Optional[float] = None,
+                              reduction_db: float = 18, sensitivity: float = 2.0,
+                              output: Optional[str] = None) -> dict[str, Any]:
+        """Remove steady background noise (hiss, hum, fans, air-con, room tone) using a noise print, like
+        Audition's Noise Reduction: give noise_start/noise_end (seconds) of a stretch with ONLY noise (e.g. the
+        second before anyone speaks), or leave them out to learn the noise from the quietest parts. reduction_db
+        = how far to turn the noise down (12-24 sounds natural); sensitivity 0.5-6 (higher removes more but can
+        thin quiet speech). Works on audio files and on a video's sound (the picture is copied untouched).
+        For clicks, clipping or mains hum use audio_edit's repair op; for quick light cleanup, its denoise op."""
+        from . import noise_print as NP
+
+        src = res(input)
+        ext = src.suffix.lower() if src.suffix.lower() in (".wav", ".flac", ".mp3", ".m4a", ".ogg", ".mp4", ".mov",
+                                                           ".mkv", ".webm") else ".wav"
+        out = ws.output_path(output, stem=src.name, op="denoised", ext=ext, inputs=[src])
+        info = NP.reduce_noise(src, out, noise_start=noise_start, noise_end=noise_end, reduction_db=reduction_db,
+                               sensitivity=sensitivity)
+        return done("audio_noise_reduction", {"noise_start": noise_start, "noise_end": noise_end,
+                                              "reduction_db": reduction_db}, [src], [out], **info)
+
+    @mcp.tool()
     def audio_split_silence(input: str, silence_db: float = -40, min_silence: float = 0.5,
                             min_length: float = 0.3, format: str = "wav") -> dict[str, Any]:
         """Split a recording into separate files wherever there is a pause (e.g. one file per sentence,
@@ -1309,13 +1330,21 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return MCPImage(data=buf.getvalue(), format="jpeg")
 
     @mcp.tool()
-    def audio_mix(tracks: list[dict[str, Any]], duration: Optional[float] = None, output: Optional[str] = None) -> dict[str, Any]:
-        """Mix several sounds into one: tracks [{path, start (where it begins), volume, trim_start, duration,
-        fade_in, fade_out, loop}]. A limiter prevents clipping."""
-        srcs = [res(t["path"]) for t in tracks]
+    def audio_mix(tracks: list[dict[str, Any]], duration: Optional[float] = None, output: Optional[str] = None,
+                  master_operations: Optional[list[dict[str, Any]]] = None,
+                  loudness: Optional[float] = None) -> dict[str, Any]:
+        """Multitrack mixer, like Audition's multitrack view: tracks [{path, name, start (where it begins),
+        volume (gain, or automation keyframes [{t, v} or {t, db}]), trim_start, duration, fade_in, fade_out,
+        loop, operations (any audio_edit ops on this track: eq, compress, denoise, deesser, voice_enhance,
+        reverb...), pan (-1 left .. 1 right), mute, solo, duck_under (another track's name: this track dips
+        whenever that one plays, e.g. music under a voice), duck_db}]. master_operations run on the mix (the
+        master bus); loudness = LUFS target (-14 web, -16 podcasts, -23 broadcast). A limiter prevents clipping."""
+        srcs = [res(t["path"]) for t in tracks if isinstance(t, dict) and "path" in t]
+        if not srcs:
+            raise MediaError("Give at least one track with a path.")
         out = ws.output_path(output, stem=srcs[0].name, op="mix", ext=".wav", inputs=srcs)
-        A.mix(tracks, out, res, duration=duration)
-        return done("audio_mix", {"tracks": tracks}, srcs, [out])
+        A.mix(tracks, out, res, duration=duration, master_operations=master_operations, loudness=loudness)
+        return done("audio_mix", {"tracks": tracks, "loudness": loudness}, srcs, [out])
 
     @mcp.tool()
     def audio_concat(inputs: list[str], crossfade: float = 0, output: Optional[str] = None) -> dict[str, Any]:

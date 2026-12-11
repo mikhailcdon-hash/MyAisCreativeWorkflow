@@ -213,14 +213,68 @@ def edit_audio(src: Path, out: Path, ops: list[dict[str, Any]], *, start: Option
     return out
 
 
-def mix(tracks: list[dict[str, Any]], out: Path, resolve, *, duration: Optional[float] = None) -> Path:
-    """tracks: [{path, start (s, where it begins in the mix), volume, trim_start, duration, fade_in, fade_out, loop}]"""
+TRACK_KEYS = {"path", "name", "start", "volume", "trim_start", "duration", "fade_in", "fade_out", "loop",
+              "operations", "pan", "mute", "solo", "duck_under", "duck_db"}
+
+
+def _volume_expr(keys: list[dict[str, Any]]) -> str:
+    """Volume automation: keyframes [{t (seconds in the mix), v (gain, 1 = unchanged) or db}] as an
+    ffmpeg expression that ramps linearly between keys."""
+    pts = []
+    for k in keys:
+        if not isinstance(k, dict) or "t" not in k or ("v" not in k and "db" not in k):
+            raise MediaError("Volume keyframes look like {'t': 2.0, 'v': 0.5} or {'t': 2.0, 'db': -6}.")
+        v = float(k["v"]) if "v" in k else 10 ** (float(k["db"]) / 20)
+        pts.append((float(k["t"]), max(0.0, v)))
+    pts.sort()
+    expr = f"{pts[-1][1]:.5f}"
+    for (t0, v0), (t1, v1) in reversed(list(zip(pts, pts[1:]))):
+        seg = f"{v0:.5f}+({v1 - v0:.5f})*(t-{t0:.4f})/{max(1e-6, t1 - t0):.4f}"
+        expr = f"if(lt(t,{t1:.4f}),{seg},{expr})"
+    return f"if(lt(t,{pts[0][0]:.4f}),{pts[0][1]:.5f},{expr})"
+
+
+def mix(tracks: list[dict[str, Any]], out: Path, resolve, *, duration: Optional[float] = None,
+        master_operations: Optional[list[dict[str, Any]]] = None, loudness: Optional[float] = None) -> Path:
+    """A multitrack mixer. tracks: [{path, name, start (where it begins in the mix), volume (gain, or keyframes
+    for automation), trim_start, duration, fade_in, fade_out, loop, operations (audio_edit ops on this track:
+    eq, compress, denoise, deesser, reverb, ...), pan (-1 left .. 1 right), mute, solo,
+    duck_under (name or index of another track: this one dips while that one plays), duck_db}].
+    master_operations run on the mixed result (the master bus); loudness = target LUFS (-14 YouTube/Spotify,
+    -16 podcasts, -23 broadcast)."""
     if not tracks:
         raise MediaError("mix needs at least one track")
+    names: dict[str, int] = {}
+    for k, t in enumerate(tracks):
+        if not isinstance(t, dict) or "path" not in t:
+            raise MediaError(f"Track {k + 1} needs a path, e.g. {{'path': 'inputs/voice.wav'}}")
+        extra = set(t) - TRACK_KEYS
+        if extra:
+            from .core import _suggest_setting
+
+            bad = sorted(extra)[0]
+            hint = _suggest_setting(bad, sorted(TRACK_KEYS))
+            raise MediaError(f"Track {k + 1}: {bad!r} isn't a track setting{f' (did you mean {hint}?)' if hint else ''}. "
+                             f"Settings: {', '.join(sorted(TRACK_KEYS))}")
+        if t.get("name") is not None:
+            names[str(t["name"])] = k
+    soloed = any(t.get("solo") for t in tracks)
+    live = [k for k, t in enumerate(tracks) if not t.get("mute") and (t.get("solo") or not soloed)]
+    if not live:
+        raise MediaError("Every track is muted.")
+
+    def ref(v: Any, k: int) -> int:
+        j = names.get(str(v)) if not isinstance(v, int) else v
+        if j is None or not (0 <= j < len(tracks)) or j == k:
+            raise MediaError(f"Track {k + 1}: duck_under {v!r} must name another track (its name or index).")
+        return j
+
     args: list[str] = []
     parts = []
     ends = []
-    for k, t in enumerate(tracks):
+    inputs: dict[int, int] = {}
+    for k in live:
+        t = tracks[k]
         src = resolve(t["path"])
         info = probe(src)
         if not info.get("has_audio"):
@@ -230,26 +284,63 @@ def mix(tracks: list[dict[str, Any]], out: Path, resolve, *, duration: Optional[
         if t.get("trim_start"):
             args += ["-ss", str(t["trim_start"])]
         args += ["-i", str(src)]
+        inputs[k] = len(inputs)
         f = ["aresample=48000", "aformat=channel_layouts=stereo:sample_fmts=fltp"]
         d = t.get("duration") or (None if t.get("loop") else float(info.get("duration") or 0) - float(t.get("trim_start") or 0))
         if d:
             f.append(f"atrim=0:{d}")
+        if t.get("operations"):
+            f += audio_filters(t["operations"], float(d or info.get("duration") or 0), 48000)
+            f.append("aformat=channel_layouts=stereo:sample_fmts=fltp")
         if t.get("fade_in"):
             f.append(f"afade=t=in:st=0:d={t['fade_in']}")
         if t.get("fade_out") and d:
             f.append(f"afade=t=out:st={max(0, d - t['fade_out'])}:d={t['fade_out']}")
-        f.append(f"volume={t.get('volume', 1.0)}")
+        pan = float(t.get("pan") or 0)
+        if pan:
+            pan = max(-1.0, min(1.0, pan))
+            lg, rg = min(1.0, 1 - pan), min(1.0, 1 + pan)
+            f.append(f"pan=stereo|c0={lg:.3f}*c0|c1={rg:.3f}*c1")
         st = float(t.get("start") or 0)
         if st:
             f.append(f"adelay={int(st * 1000)}:all=1")
-        parts.append(f"[{k}:a]{','.join(f)}[t{k}]")
+        vol = t.get("volume", 1.0)
+        if isinstance(vol, list):
+            f.append(f"volume='{_volume_expr(vol)}':eval=frame")
+        else:
+            f.append(f"volume={float(vol)}")
+        parts.append(f"[{inputs[k]}:a]{','.join(f)}[t{k}]")
         if d:
             ends.append(st + d)
+    # ducking: a track dips under another (music under voice) with a sidechain compressor
+    cur = {k: f"t{k}" for k in live}
+    for k in live:
+        t = tracks[k]
+        if t.get("duck_under") is None:
+            continue
+        j = ref(t["duck_under"], k)
+        if j not in inputs:
+            continue
+        amount = abs(float(t.get("duck_db", 12)))
+        ratio = max(2.0, min(20.0, 10 ** (amount / 20) * 2))
+        src_label, dst_label = cur[j], f"{cur[j]}s"
+        parts.append(f"[{src_label}]asplit=2[{dst_label}][sc{k}]")
+        cur[j] = dst_label
+        parts.append(f"[sc{k}]apad[scp{k}]")
+        parts.append(f"[{cur[k]}][scp{k}]sidechaincompress=threshold=0.02:ratio={ratio:.1f}:attack=15:release=350:"
+                     f"makeup=1[{cur[k]}d]")
+        cur[k] = f"{cur[k]}d"
     total = duration or (max(ends) if ends else None)
-    labels = "".join(f"[t{k}]" for k in range(len(tracks)))
-    mixf = f"{labels}amix=inputs={len(tracks)}:duration=longest:normalize=0"
+    labels = "".join(f"[{cur[k]}]" for k in live)
+    mixf = f"{labels}amix=inputs={len(live)}:duration=longest:normalize=0" if len(live) > 1 else f"{labels}anull"
     if total:
         mixf += f",atrim=0:{total}"
+    if master_operations:
+        mixf += "," + ",".join(audio_filters(master_operations, float(total or 0), 48000))
+    if loudness is not None:
+        if not -40 <= float(loudness) <= -5:
+            raise MediaError("loudness is a LUFS target between -40 and -5 (-14 web, -16 podcasts, -23 broadcast).")
+        mixf += f",loudnorm=I={float(loudness)}:TP=-1.0:LRA=11"
     parts.append(mixf + ",alimiter=limit=0.97[aout]")
     run_ffmpeg(args + ["-filter_complex", ";".join(parts), "-map", "[aout]"] + audio_codec_args(out) + [str(out)])
     return out
