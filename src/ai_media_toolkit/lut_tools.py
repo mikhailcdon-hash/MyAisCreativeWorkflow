@@ -135,7 +135,7 @@ def sample_pixels(path: Path, tmp: TmpMaker, frames: int = 12) -> np.ndarray:
     """Pixels (N x 3, 0..1) from a photo, or from frames spread through a video."""
     kind = kind_of(path)
     if kind == "image":
-        with Image.open(path) as im:
+        with I.load_image(path) as im:
             im = im.convert("RGB")
             im.thumbnail((384, 384))
             return np.asarray(im, np.float32).reshape(-1, 3) / 255.0
@@ -178,7 +178,7 @@ def color_match_lut(src_px: np.ndarray, ref_px: np.ndarray, size: int = 33, stre
 # ------------------------------------------------------------------ apply
 
 def apply_lut_to_image(src: Path, lut: np.ndarray, out: Path) -> None:
-    with Image.open(src) as im:
+    with I.load_image(src) as im:
         im = I.to_rgba(im.copy())
     rgb, alpha = I._split_alpha(im)
     res = I._join_alpha(I.apply_lut_array(rgb, lut), alpha)

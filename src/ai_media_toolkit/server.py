@@ -330,6 +330,8 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         for op in operations:
             im = I.apply_op(im, op, res)
         default_ext = src.suffix.lower() if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff") else ".png"
+        if src.suffix.lower() in (".heic", ".heif"):
+            default_ext = ".jpg"
         if im.mode == "RGBA" and default_ext in (".jpg", ".jpeg") and im.getchannel("A").getextrema()[0] < 255:
             default_ext = ".png"
         out = img_out(src.name, "edit", output, format, default_ext, [src])
@@ -742,11 +744,14 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
     @mcp.tool()
     def video_thumbnails(input: str, count: int = 3, width: int = 1280) -> dict[str, Any]:
         """Pick the best-looking representative frames (sharp, typical of each part of the video) as JPGs,
-        e.g. to choose a cover image or YouTube thumbnail base."""
+        e.g. to choose a cover image or YouTube thumbnail base. width is a maximum; small videos aren't enlarged."""
         from . import video_extra as VX
 
         src = res(input)
-        outs = VX.best_thumbnails(src, ws.outputs_dir, src.stem, count=count, width=width)
+        if not 1 <= count <= 50:
+            raise MediaError("count goes from 1 to 50.")
+        src_w = probe(src).get("width") or width
+        outs = VX.best_thumbnails(src, ws.outputs_dir, src.stem, count=count, width=min(width, int(src_w)))
         return done("video_thumbnails", {"count": count}, [src], outs)
 
     @mcp.tool()
@@ -1366,7 +1371,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         import numpy as np
 
         b, a = res(before), res(after)
-        with Image.open(b) as ib, Image.open(a) as ia:
+        with I.load_image(b) as ib, I.load_image(a) as ia:
             ib, ia = ib.convert("RGB"), ia.convert("RGB")
             if ib.size != ia.size:
                 ia = ia.resize(ib.size, Image.LANCZOS)

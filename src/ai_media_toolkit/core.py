@@ -15,13 +15,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
+HEIF_EXTS = {".heic", ".heif"}  # iPhone photos
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"} | HEIF_EXTS
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
 
@@ -363,16 +366,44 @@ def ffmpeg_has_filter(name: str) -> bool:
     return name in _FILTER_CACHE
 
 
+def open_image(path: Path) -> Any:
+    """Open a picture with Pillow, fully loaded. HEIC/HEIF (iPhone photos) open through pillow-heif when it is
+    installed, else through macOS's built-in `sips` converter; anywhere else they get a clear message."""
+    from PIL import Image
+
+    path = Path(path)
+    if path.suffix.lower() in HEIF_EXTS:
+        try:
+            import pillow_heif  # type: ignore
+
+            pillow_heif.register_heif_opener()
+        except ImportError:
+            sips = shutil.which("sips") if sys.platform == "darwin" else None
+            if not sips:
+                raise MediaError(f"{path.name} is a HEIC photo, which needs macOS or the pillow-heif package to "
+                                 f"open here. Export it as JPG, or run: pip install pillow-heif") from None
+            with tempfile.TemporaryDirectory(prefix="aimt-heic-") as tmp:
+                out = Path(tmp) / (path.stem + ".png")
+                res = subprocess.run([sips, "-s", "format", "png", str(path), "--out", str(out)],
+                                     capture_output=True, text=True, timeout=120)
+                if res.returncode != 0 or not out.exists():
+                    raise MediaError(f"macOS couldn't convert {path.name}: {(res.stderr or res.stdout).strip()[-200:]}")
+                with Image.open(out) as im:
+                    im.load()
+                    return im.copy()
+    im = Image.open(path)
+    im.load()
+    return im
+
+
 def probe(path: Path) -> dict[str, Any]:
     """Describe any media file: kind, size, duration, fps, codecs, audio info."""
     path = Path(path)
     info: dict[str, Any] = {"path": str(path), "bytes": path.stat().st_size, "kind": kind_of(path)}
     if info["kind"] == "image" and path.suffix.lower() != ".gif":
-        from PIL import Image
-
-        with Image.open(path) as im:
-            info.update(width=im.width, height=im.height, mode=im.mode, format=im.format,
-                        has_alpha=im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info)
+        im = open_image(path)
+        info.update(width=im.width, height=im.height, mode=im.mode, format=im.format or path.suffix.lstrip(".").upper(),
+                    has_alpha=im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info)
         return info
     exe = _need(find_tools().ffprobe, "ffprobe")
     res = subprocess.run(
@@ -403,8 +434,18 @@ def probe(path: Path) -> dict[str, Any]:
         for sd in v.get("side_data_list", []) or []:
             if "rotation" in sd:
                 rot = sd["rotation"]
+        if rot is None and (v.get("tags") or {}).get("rotate"):  # older files keep it as a tag
+            try:
+                rot = -int(v["tags"]["rotate"])
+            except ValueError:
+                rot = None
         if rot:
             info["rotation"] = rot
+            # Phones store portrait video sideways with a rotate flag. FFmpeg decodes it upright, so report the
+            # size as it is shown; every crop, overlay and frame read is then in the right shape.
+            if int(round(float(rot))) % 180 != 0 and info.get("width") and info.get("height"):
+                info["stored_size"] = f"{info['width']}x{info['height']}"
+                info["width"], info["height"] = info["height"], info["width"]
     if a:
         info.update(audio_codec=a.get("codec_name"), sample_rate=int(a.get("sample_rate", 0) or 0),
                     channels=a.get("channels"))

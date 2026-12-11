@@ -115,7 +115,7 @@ def build_mask(im: Image.Image, m: Mask, resolve: Callable[[str], Path] | None =
     else:  # image
         if not m.path or resolve is None:
             raise MediaError("image mask needs 'path'")
-        with Image.open(resolve(m.path)) as src:
+        with I.load_image(resolve(m.path)) as src:
             mi = src.convert("L").resize((W, H), Image.LANCZOS)
         arr = np.asarray(mi, np.float32) / 255
     if m.feather > 0:
@@ -328,7 +328,7 @@ def _to_lab_like(rgb):
 
 def color_match(im: Image.Image, p: ColorMatch, resolve) -> Image.Image:
     rgb, alpha = _split_alpha(im)
-    with Image.open(resolve(p.path)) as r:
+    with I.load_image(resolve(p.path)) as r:
         ref = to_rgba(r.copy())
     ref.thumbnail((512, 512))
     rrgb, ra = _split_alpha(ref)
@@ -809,7 +809,7 @@ class Watermark(Op):
 def watermark(im: Image.Image, p: Watermark, resolve) -> Image.Image:
     im = to_rgba(im)
     if p.path:
-        with Image.open(resolve(p.path)) as s:
+        with I.load_image(resolve(p.path)) as s:
             mark = to_rgba(s.copy())
         tw = p.width or max(16, int(im.width * 0.15))
         mark = mark.resize((tw, max(1, round(mark.height * tw / mark.width))), Image.LANCZOS)

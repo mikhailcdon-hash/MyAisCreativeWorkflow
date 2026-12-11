@@ -174,3 +174,28 @@ def test_timeline(call):
     i = r["info"]
     # 2.5 + 2 + 1.5 = 6, minus two 0.5 s overlaps that the clips were extended for (images) / overlap (video)
     assert (i["width"], i["height"]) == (640, 360) and 4.8 < i["duration"] < 6.6 and i["has_audio"]
+
+
+@pytest.mark.parametrize("smooth", ["blend", "motion"])
+def test_smooth_frame_rate_change(call, smooth):
+    r = call("video_edit", input="inputs/clip1.mp4", end=1.0,
+             operations=[{"op": "fps", "fps": 60, "smooth": smooth}])
+    info = r["info"]
+    assert abs(info["fps"] - 60) < 0.5
+    assert abs(info["duration"] - 1.0) < 0.15
+
+
+def test_phone_video_with_rotate_flag(call, tmp_path):
+    """Phones store portrait video sideways plus a rotate flag; tools must see it upright."""
+    import subprocess
+    base, rot = tmp_path / "base.mp4", tmp_path / "phone.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(base)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-display_rotation", "90", "-i", str(base), "-c", "copy", str(rot)],
+                   check=True)
+    info = call("media_probe", path=str(rot))
+    assert (info["width"], info["height"]) == (180, 320) and info["stored_size"] == "320x180"
+    r = call("video_auto_reframe", input=str(rot), aspect="1:1")
+    assert (r["info"]["width"], r["info"]["height"]) == (180, 180)
+    r = call("video_thumbnails", input=str(rot), count=1)
+    assert r["info"]["width"] <= 180

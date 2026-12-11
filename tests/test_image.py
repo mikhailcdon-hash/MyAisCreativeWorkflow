@@ -152,3 +152,36 @@ def test_text_fits_inside_narrow_image(call, ws):
     # left/right 3-pixel columns stay empty => text was shrunk to fit
     assert arr[:, :3].max() == 0 and arr[:, -3:].max() == 0
     assert arr.max() > 200
+
+
+def test_heic_photos(call, tmp_path, monkeypatch):
+    """iPhone HEIC photos: clear message where they can't open, and macOS's sips converter is used on a Mac."""
+    import shutil
+    import stat
+    import sys as _sys
+
+    from PIL import Image as _Image
+
+    from ai_media_toolkit import core
+
+    heic = tmp_path / "IMG_0001.HEIC"
+    heic.write_bytes(b"not really heic")
+    monkeypatch.setitem(_sys.modules, "pillow_heif", None)  # behave as if the library isn't installed
+    monkeypatch.setattr(core.sys, "platform", "linux")
+    with pytest.raises(Exception) as e:
+        call("image_edit", input=str(heic), operations=[{"op": "adjust", "brightness": 0.1}])
+    assert "HEIC photo" in str(e.value)
+
+    # A stand-in for macOS's sips: writes a real PNG where sips would.
+    real = tmp_path / "decoded.png"
+    _Image.new("RGB", (40, 30), (200, 120, 50)).save(real)
+    fake = tmp_path / "sips"
+    fake.write_text(f"#!/bin/sh\n# args: -s format png SRC --out DEST\ncp {real} \"$6\"\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(core.sys, "platform", "darwin")
+    real_which = shutil.which
+    monkeypatch.setattr(core.shutil, "which", lambda n: str(fake) if n == "sips" else real_which(n))
+    info = call("media_probe", path=str(heic))
+    assert (info["width"], info["height"]) == (40, 30)
+    r = call("image_edit", input=str(heic), operations=[{"op": "adjust", "brightness": 0.1}])
+    assert r["output"].endswith(".jpg") and r["info"]["width"] == 40

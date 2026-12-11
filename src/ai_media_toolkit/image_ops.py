@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .core import MediaError, explain_params, kind_of, load_font, parse_color
+from .core import HEIF_EXTS, MediaError, explain_params, kind_of, load_font, open_image, parse_color
 
 Color = Any  # "#rrggbb", "#rrggbbaa", "red", [r,g,b] or [r,g,b,a]
 
@@ -1080,7 +1080,7 @@ def apply_op(im: Image.Image, op: dict[str, Any], resolve: Callable[[str], Path]
         s = max(0.0, min(1.0, p.strength))
         return _join_alpha(rgb * (1 - s) + out * s, alpha)
     if name == "overlay":
-        with Image.open(resolve(p.path)) as ov_src:
+        with load_image(resolve(p.path)) as ov_src:
             ov = to_rgba(ov_src.copy())
         tw = p.width or (int(im.width * p.width_percent / 100) if p.width_percent else None)
         if tw:
@@ -1099,10 +1099,10 @@ def apply_op(im: Image.Image, op: dict[str, Any], resolve: Callable[[str], Path]
 
 def load_image(path: Path) -> Image.Image:
     try:
-        im = Image.open(path)
-        im = ImageOps.exif_transpose(im)
-        im.load()
-        return im
+        im = open_image(path)
+        return ImageOps.exif_transpose(im)
+    except MediaError:
+        raise
     except Exception as e:  # noqa: BLE001
         kind = kind_of(path)
         if kind == "video":
@@ -1116,6 +1116,8 @@ def load_image(path: Path) -> Image.Image:
 
 def save_image(im: Image.Image, path: Path, quality: int = 92) -> Path:
     ext = path.suffix.lower()
+    if ext in HEIF_EXTS:
+        raise MediaError("Saving as HEIC isn't supported; use jpg, png or webp.")
     if ext in (".jpg", ".jpeg"):
         im = to_rgba(im)
         bg = Image.new("RGB", im.size, (255, 255, 255))

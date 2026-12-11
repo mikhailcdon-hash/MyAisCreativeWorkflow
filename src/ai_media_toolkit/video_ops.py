@@ -179,8 +179,10 @@ class VFade(I.Op):
 
 
 class VFps(I.Op):
-    """Change frame rate (drops/duplicates frames)."""
-    fps: float = 30
+    """Change frame rate. smooth: 'none' drops/repeats frames (fast), 'blend' cross-fades neighbouring frames,
+    'motion' builds new in-between frames from motion (smoothest, slow to render; good for 24/30 -> 60)."""
+    fps: float = Field(30, gt=0, le=240)
+    smooth: Literal["none", "blend", "motion"] = "none"
 
 
 class VText(I.Text):
@@ -432,7 +434,12 @@ def apply_video_op(g: Graph, op: dict[str, Any], resolve: Resolver, tmp: TmpMake
             if p.audio and g.has_audio:
                 g.achain.append(f"afade=t=out:st={st:.3f}:d={p.fade_out}")
     elif isinstance(p, VFps):
-        g.vf(f"fps={p.fps}")
+        if p.smooth == "motion" and p.fps > g.fps:
+            g.vf(f"minterpolate=fps={p.fps:g}:mi_mode=mci:mc_mode=aobmc:vsbmc=1")
+        elif p.smooth == "blend":
+            g.vf(f"framerate=fps={p.fps:g}")
+        else:
+            g.vf(f"fps={p.fps:g}")
         g.fps = p.fps
     elif isinstance(p, VText):
         if getattr(p, "fit", False) and not p.rotation:
