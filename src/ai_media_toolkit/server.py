@@ -1,0 +1,779 @@
+"""The MCP server: exposes the toolkit to any MCP client (Claude Code, Claude Desktop, ...)."""
+
+from __future__ import annotations
+
+import functools
+import glob
+import io
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+from PIL import Image, ImageDraw
+
+from . import __version__
+from . import audio_ops as A
+from . import image_ops as I
+from . import motion as M
+from . import timeline as T
+from . import video_ops as V
+from .core import (IMAGE_EXTS, MediaError, Workspace, ffmpeg_has_filter, find_font, find_tools, kind_of, load_font,
+                   probe, summary)
+
+try:  # mcp >= 2
+    from mcp.server.mcpserver import Image as MCPImage
+    from mcp.server.mcpserver import MCPServer as _Server
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as _Server  # type: ignore[no-redef]
+    from mcp.server.fastmcp import Image as MCPImage  # type: ignore[no-redef]
+
+INSTRUCTIONS = """\
+AI Media Toolkit: a no-UI photo, video, audio and motion-graphics editor built for AI agents.
+
+How to work:
+1. workspace_info / project_open to pick a project. media_import copies the user's files in (optional:
+   absolute paths can be used directly). Relative paths resolve inside the project folder.
+2. media_probe to read size/duration/fps; image_analyze for brightness/colour stats.
+3. Edit with the *_edit pipeline tools (image_edit, video_edit, audio_edit) by passing a list of
+   operations, e.g. [{"op":"crop","aspect":"4:5"},{"op":"adjust","exposure":0.3,"contrast":0.2}].
+   list_operations shows every op and its parameters.
+4. Look at your result with media_preview (returns an actual image: photo, video contact sheet,
+   or audio waveform) and iterate.
+5. Bigger edits: timeline_render (clips + transitions + titles + music in one JSON),
+   motion_render (keyframed After Effects-style animation from a JSON scene; motion_template gives
+   ready-made scenes; motion_preview renders one frame to check layout first).
+Every tool writes a NEW file (inputs are never changed) and logs to the project's history.
+"""
+
+
+def build_server(workspace: Optional[Workspace] = None) -> Any:
+    ws = workspace or Workspace()
+    mcp = _Server("ai-media-toolkit", instructions=INSTRUCTIONS)
+    _register = mcp.tool
+
+    def tool_decorator():
+        def deco(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                try:
+                    return fn(*args, **kwargs)
+                except MediaError:
+                    raise
+                except Exception as e:  # surface a readable message to the AI instead of a hidden crash
+                    raise MediaError(f"{type(e).__name__}: {e}") from e
+                finally:
+                    ws.clean_tmp()
+            return _register()(wrapper)
+        return deco
+
+    mcp.tool = tool_decorator  # type: ignore[method-assign]
+
+    def res(path: str) -> Path:
+        return ws.resolve_input(path)
+
+    def done(tool: str, params: dict[str, Any], inputs: list[Path], outputs: list[Path], **extra: Any) -> dict[str, Any]:
+        ws.log(tool, params, inputs, outputs)
+        result: dict[str, Any] = {"ok": True}
+        if len(outputs) == 1:
+            result["output"] = str(outputs[0])
+            result["info"] = summary(outputs[0])
+        elif outputs:
+            result["outputs"] = [str(o) for o in outputs]
+        result.update(extra)
+        return result
+
+    def img_out(src_stem: str, op: str, output: Optional[str], fmt: Optional[str], default_ext: str, inputs: list[Path]) -> Path:
+        ext = "." + (fmt or "").lower().lstrip(".") if fmt else (Path(output).suffix if output and Path(output).suffix else default_ext)
+        if ext == ".jpeg":
+            ext = ".jpg"
+        return ws.output_path(output, stem=src_stem, op=op, ext=ext, inputs=inputs)
+
+    # ================================================================ workspace & discovery
+
+    @mcp.tool()
+    def workspace_info() -> dict[str, Any]:
+        """Show the workspace root, current project and its folders, and all project names."""
+        return ws.info()
+
+    @mcp.tool()
+    def project_open(name: str) -> dict[str, Any]:
+        """Open (or create) a project folder. Outputs then go to <workspace>/projects/<name>/outputs."""
+        return ws.open_project(name)
+
+    @mcp.tool()
+    def media_list(subdir: str = "") -> list[dict[str, Any]]:
+        """List media files in the current project ('' = everything, or 'inputs' / 'outputs')."""
+        return ws.list_media(subdir)
+
+    @mcp.tool()
+    def media_import(source: str, name: Optional[str] = None) -> dict[str, Any]:
+        """Copy a file (absolute path, or ~/path) into the project's inputs/ folder. The original is untouched."""
+        src = Path(source).expanduser().resolve()
+        if not src.is_file():
+            raise MediaError(f"No file at {source}")
+        dest = ws.project_dir / "inputs" / (name or src.name)
+        if dest.exists():
+            dest = dest.with_name(f"{dest.stem}-copy{dest.suffix}")
+        shutil.copy2(src, dest)
+        return done("media_import", {"source": source}, [src], [dest])
+
+    @mcp.tool()
+    def media_probe(path: str) -> dict[str, Any]:
+        """Read a media file's properties: kind, width, height, duration, fps, codecs, audio channels, size."""
+        return probe(res(path))
+
+    @mcp.tool()
+    def media_preview(path: str, frames: int = 6, max_size: int = 900, time: Optional[float] = None) -> Any:
+        """SEE a file. Image -> downscaled copy. Video -> contact sheet of `frames` evenly spaced frames with
+        timestamps (or one frame at `time`). Audio -> waveform. Use this after every edit to check the result."""
+        src = res(path)
+        k = probe(src)["kind"]
+        if k == "image":
+            im = I.load_image(src).convert("RGBA")
+            im.thumbnail((max_size, max_size))
+            bg = Image.new("RGB", im.size, (40, 40, 40))
+            # checkerboard for transparency
+            d = ImageDraw.Draw(bg)
+            for y in range(0, im.height, 16):
+                for x in range(0, im.width, 16):
+                    if (x // 16 + y // 16) % 2:
+                        d.rectangle((x, y, x + 15, y + 15), fill=(70, 70, 70))
+            bg.paste(im, mask=im.getchannel("A"))
+            sheet = bg
+        elif k == "video":
+            tmpdir = ws.tmp_dir / f"preview-{os.getpid()}-{id(src)}"
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            if time is not None:
+                paths = V.extract_frames(src, tmpdir, times=[time], fmt="jpg", width=max_size)
+            else:
+                paths = V.extract_frames(src, tmpdir, count=max(1, min(16, frames)), fmt="jpg", width=480)
+            ims = [Image.open(p).convert("RGB") for p in paths]
+            labels = [p.stem.split("_")[-1] for p in paths]
+            sheet = _grid(ims, labels, columns=min(3, len(ims)), max_width=max_size * 2 if len(ims) > 1 else max_size)
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        elif k == "audio":
+            wf = ws.tmp_file(".png")
+            A.waveform(src, wf, width=max_size, height=max(120, max_size // 4))
+            sheet = Image.open(wf).convert("RGB")
+            wf.unlink(missing_ok=True)
+        else:
+            raise MediaError(f"Cannot preview {src.name}")
+        buf = io.BytesIO()
+        sheet.save(buf, "JPEG", quality=82)
+        return MCPImage(data=buf.getvalue(), format="jpeg")
+
+    @mcp.tool()
+    def history(limit: int = 30) -> list[dict[str, Any]]:
+        """The project's edit log: every tool call with its parameters, inputs and outputs (newest last)."""
+        return ws.history(limit)
+
+    @mcp.tool()
+    def list_operations(category: str = "all", op: Optional[str] = None) -> dict[str, Any]:
+        """Every operation usable in image_edit, video_edit and audio_edit, with parameter schemas; plus motion
+        templates, presets, easings and video transitions. category: image | video | audio | motion | all.
+        Pass op to see a single operation in full."""
+        out: dict[str, Any] = {}
+
+        def describe(models: dict[str, Any]) -> list[dict[str, Any]]:
+            items = []
+            for name, m in models.items():
+                if op and name != op:
+                    continue
+                schema = m.model_json_schema()
+                props = {k: {kk: vv for kk, vv in v.items() if kk in ("type", "default", "enum", "description", "anyOf")}
+                         for k, v in schema.get("properties", {}).items()}
+                items.append({"op": name, "description": " ".join((m.__doc__ or "").split()), "params": props,
+                              "required": schema.get("required", [])})
+            return items
+
+        if category in ("image", "all"):
+            out["image_ops"] = describe({k: v.model for k, v in I.IMAGE_OPS.items()})
+        if category in ("video", "all"):
+            out["video_ops"] = describe(V.VIDEO_OPS)
+            if not op:
+                out["video_transitions"] = ["none"] + V.XFADE_TRANSITIONS
+                out["timeline_example"] = V.timeline_json_schema_hint()
+        if category in ("audio", "all"):
+            out["audio_ops"] = describe(A.AUDIO_OPS)
+        if category in ("motion", "all") and not op:
+            out["motion"] = {"templates": M.TEMPLATES, "styles": list(M.STYLES), "in_out_presets": M.IN_PRESETS,
+                             "easings": list(M.EASINGS), "animatable": sorted(M.ANIMATABLE),
+                             "layer_types": ["text", "rect", "ellipse", "line", "image", "video"],
+                             "scene_format": (M.__doc__ or "").strip()}
+        return out
+
+    @mcp.tool()
+    def doctor() -> dict[str, Any]:
+        """Check the installation: ffmpeg/ffprobe, key filters, optional AI background removal, fonts, workspace."""
+        t = find_tools()
+        try:
+            import rembg  # type: ignore  # noqa: F401
+            has_rembg = True
+        except ImportError:
+            has_rembg = False
+        return {
+            "version": __version__, "python": sys.version.split()[0], "ffmpeg": t.ffmpeg, "ffprobe": t.ffprobe,
+            "filters": {f: ffmpeg_has_filter(f) for f in ("xfade", "lut3d", "chromakey", "loudnorm", "deshake", "minterpolate", "afftdn")},
+            "ai_background_removal": has_rembg, "default_font": find_font(None), "workspace": ws.info(),
+        }
+
+    # ================================================================ images
+
+    @mcp.tool()
+    def image_edit(input: str, operations: list[dict[str, Any]], output: Optional[str] = None,
+                   format: Optional[str] = None, quality: int = 92) -> dict[str, Any]:
+        """Edit a photo with a pipeline of operations applied in order, saved as a new file.
+        Each operation: {"op": name, ...params}. Ops: crop, resize, rotate, flip, pad, round_corners, adjust
+        (exposure/contrast/saturation/temperature/...), levels, curves, auto_enhance, color_balance, filter
+        (looks), lut (.cube), blur, sharpen, denoise, vignette, grain, pixelate, stylize, chroma_key, opacity,
+        text, shape, gradient, overlay (another image), remove_background, trim. See list_operations('image').
+        format: png | jpg | webp | tif (default keeps the input's format; png if transparency is added)."""
+        src = res(input)
+        im = I.load_image(src)
+        for op in operations:
+            im = I.apply_op(im, op, res)
+        default_ext = src.suffix.lower() if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff") else ".png"
+        if im.mode == "RGBA" and default_ext in (".jpg", ".jpeg") and im.getchannel("A").getextrema()[0] < 255:
+            default_ext = ".png"
+        out = img_out(src.name, "edit", output, format, default_ext, [src])
+        I.save_image(im, out, quality)
+        return done("image_edit", {"operations": operations, "format": format}, [src], [out])
+
+    @mcp.tool()
+    def image_batch(inputs: list[str], operations: list[dict[str, Any]], output_folder: Optional[str] = None,
+                    format: Optional[str] = None, quality: int = 92) -> dict[str, Any]:
+        """Apply the same image_edit pipeline to many photos. inputs may contain glob patterns
+        ('inputs/*.jpg'). Outputs go to outputs/<output_folder or 'batch'>/."""
+        files: list[Path] = []
+        for pat in inputs:
+            if any(ch in pat for ch in "*?["):
+                base = pat if os.path.isabs(os.path.expanduser(pat)) else str(ws.project_dir / pat)
+                files += [Path(p).resolve() for p in sorted(glob.glob(os.path.expanduser(base)))
+                          if Path(p).suffix.lower() in IMAGE_EXTS]
+            else:
+                files.append(res(pat))
+        if not files:
+            raise MediaError("No images matched.")
+        folder = ws.outputs_dir / (output_folder or "batch")
+        folder.mkdir(parents=True, exist_ok=True)
+        outs, errors = [], []
+        for f in files:
+            try:
+                im = I.load_image(f)
+                for op in operations:
+                    im = I.apply_op(im, op, res)
+                ext = "." + format.lstrip(".").replace("jpeg", "jpg") if format else (f.suffix.lower() or ".png")
+                o = ws.output_path(str(folder / (f.stem + ext)), stem=f.name, op="batch", ext=ext, inputs=[f])
+                I.save_image(im, o, quality)
+                outs.append(o)
+            except MediaError as e:
+                errors.append({"file": str(f), "error": str(e)})
+        return done("image_batch", {"operations": operations}, files, outs, count=len(outs), errors=errors)
+
+    @mcp.tool()
+    def image_create(width: int = 1080, height: int = 1080, background: Any = "white",
+                     gradient: Optional[list[Any]] = None, gradient_direction: str = "vertical",
+                     operations: Optional[list[dict[str, Any]]] = None, output: Optional[str] = None) -> dict[str, Any]:
+        """Make a new image from scratch (poster, thumbnail, social post, card): a solid or gradient canvas,
+        then any image_edit operations on top (text, shape, overlay of other images, ...)."""
+        if gradient:
+            im = I.gradient_image(width, height, gradient, gradient_direction)
+        else:
+            from .core import parse_color
+
+            im = Image.new("RGBA", (width, height), parse_color(background))
+        for op in operations or []:
+            im = I.apply_op(im, op, res)
+        out = img_out("canvas", "create", output, None, ".png", [])
+        I.save_image(im, out)
+        return done("image_create", {"width": width, "height": height, "operations": operations}, [], [out])
+
+    @mcp.tool()
+    def image_composite(layers: list[dict[str, Any]], width: Optional[int] = None, height: Optional[int] = None,
+                        background: Any = [0, 0, 0, 0], output: Optional[str] = None) -> dict[str, Any]:
+        """Stack several images like Photoshop layers (bottom first). Each layer: {path, x, y | anchor, margin,
+        width | width_percent, opacity, blend_mode (normal, multiply, screen, overlay, soft_light, add, ...),
+        rotation, operations: [image ops applied to that layer first]}. Canvas size defaults to the first layer."""
+        from .core import parse_color
+
+        if not layers:
+            raise MediaError("layers is empty")
+        srcs = [res(L["path"]) for L in layers]
+        first = I.load_image(srcs[0])
+        W, H = width or first.width, height or first.height
+        canvas = Image.new("RGBA", (W, H), parse_color(background))
+        for L, src in zip(layers, srcs):
+            im = I.to_rgba(I.load_image(src))
+            for op in L.get("operations", []):
+                im = I.apply_op(im, op, res)
+            tw = L.get("width") or (int(W * L["width_percent"] / 100) if L.get("width_percent") else None)
+            if tw:
+                im = im.resize((int(tw), max(1, round(im.height * tw / im.width))), Image.LANCZOS)
+            if L.get("rotation"):
+                im = im.rotate(L["rotation"], resample=Image.BICUBIC, expand=True)
+            if L.get("x") is not None and L.get("y") is not None:
+                x, y = int(L["x"]), int(L["y"])
+            else:
+                x, y = I.anchor_xy(L.get("anchor", "center"), im.width, im.height, W, H, int(L.get("margin", 0)))
+            canvas = I.composite_layer(canvas, im, x, y, L.get("blend_mode", "normal"), float(L.get("opacity", 1.0)))
+        out = img_out(srcs[0].name, "composite", output, None, ".png", srcs)
+        I.save_image(canvas, out)
+        return done("image_composite", {"layers": layers}, srcs, [out])
+
+    @mcp.tool()
+    def image_grid(inputs: list[str], columns: int = 3, cell_width: int = 600, cell_height: Optional[int] = None,
+                   gap: int = 12, background: Any = "white", labels: bool = False, fit: str = "fill",
+                   output: Optional[str] = None) -> dict[str, Any]:
+        """Collage / contact sheet: arrange images in a grid. fit: fill (crop to cells) or fit (letterbox).
+        labels writes each file name under its cell."""
+        from .core import parse_color
+
+        srcs = [res(p) for p in inputs]
+        ims = [I.load_image(s).convert("RGBA") for s in srcs]
+        ch = cell_height or cell_width
+        cells = []
+        for im in ims:
+            if fit == "fill":
+                cells.append(I.ImageOps.fit(im, (cell_width, ch), Image.LANCZOS))
+            else:
+                c = Image.new("RGBA", (cell_width, ch), (0, 0, 0, 0))
+                im.thumbnail((cell_width, ch))
+                c.paste(im, ((cell_width - im.width) // 2, (ch - im.height) // 2), im)
+                cells.append(c)
+        rows = (len(cells) + columns - 1) // columns
+        lab_h = 40 if labels else 0
+        W = columns * cell_width + (columns + 1) * gap
+        H = rows * (ch + lab_h) + (rows + 1) * gap
+        sheet = Image.new("RGBA", (W, H), parse_color(background))
+        font = load_font(None, 22)
+        d = ImageDraw.Draw(sheet)
+        for k, c in enumerate(cells):
+            r, col = divmod(k, columns)
+            x, y = gap + col * (cell_width + gap), gap + r * (ch + lab_h + gap)
+            sheet.alpha_composite(c, (x, y))
+            if labels:
+                d.text((x + 4, y + ch + 8), srcs[k].name[:48], fill=(60, 60, 60), font=font)
+        out = img_out("grid", "grid", output, None, ".png", srcs)
+        I.save_image(sheet, out)
+        return done("image_grid", {"columns": columns}, srcs, [out])
+
+    @mcp.tool()
+    def image_remove_background(input: str, method: str = "auto", output: Optional[str] = None) -> dict[str, Any]:
+        """Cut out the subject onto transparency (PNG). method: auto | rembg (AI model, optional install) |
+        corner_flood (plain/studio backgrounds). For green screens use image_edit with chroma_key."""
+        src = res(input)
+        im = I.apply_op(I.load_image(src), {"op": "remove_background", "method": method}, res)
+        out = img_out(src.name, "cutout", output, "png", ".png", [src])
+        I.save_image(im, out)
+        return done("image_remove_background", {"method": method}, [src], [out])
+
+    @mcp.tool()
+    def image_convert(input: str, format: str = "webp", quality: int = 88, max_size: Optional[int] = None,
+                      output: Optional[str] = None) -> dict[str, Any]:
+        """Convert/compress an image: png, jpg, webp, tif, bmp, gif. max_size limits the longest side (px)."""
+        src = res(input)
+        im = I.load_image(src)
+        if max_size:
+            im.thumbnail((max_size, max_size), Image.LANCZOS)
+        out = img_out(src.name, "convert", output, format, ".webp", [src])
+        I.save_image(im, out, quality)
+        return done("image_convert", {"format": format, "quality": quality, "max_size": max_size}, [src], [out],
+                    original_bytes=src.stat().st_size)
+
+    @mcp.tool()
+    def image_analyze(input: str) -> dict[str, Any]:
+        """Measure a photo to decide edits: mean brightness, contrast, saturation, clipped shadows/highlights %,
+        colour cast, dominant colours, sharpness estimate, and simple suggestions."""
+        import numpy as np
+
+        src = res(input)
+        im = I.load_image(src).convert("RGB")
+        small = im.copy()
+        small.thumbnail((512, 512))
+        a = np.asarray(small, np.float32) / 255
+        L = a @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        sat = (a.max(-1) - a.min(-1))
+        means = a.reshape(-1, 3).mean(0)
+        q = small.quantize(colors=5, method=Image.Quantize.MEDIANCUT)
+        pal = q.getpalette()[:15]
+        counts = sorted(q.getcolors(), reverse=True)
+        dominant = [{"hex": "#%02x%02x%02x" % tuple(pal[i * 3:i * 3 + 3]), "share": round(c / L.size, 3)} for c, i in counts]
+        gy, gx = np.gradient(L)
+        sharp = float(np.var(gx) + np.var(gy)) * 1000
+        stats = {
+            "width": im.width, "height": im.height, "mean_brightness": round(float(L.mean()), 3),
+            "contrast_std": round(float(L.std()), 3), "mean_saturation": round(float(sat.mean()), 3),
+            "clipped_shadows_pct": round(float((L < 0.02).mean() * 100), 2),
+            "clipped_highlights_pct": round(float((L > 0.98).mean() * 100), 2),
+            "color_cast_rgb": [round(float(m - means.mean()), 3) for m in means],
+            "dominant_colors": dominant, "sharpness": round(sharp, 2),
+        }
+        tips = []
+        if stats["mean_brightness"] < 0.35:
+            tips.append("Underexposed: try adjust exposure +0.5 or shadows +0.4")
+        if stats["mean_brightness"] > 0.7:
+            tips.append("Bright: try adjust exposure -0.3 or highlights -0.4")
+        if stats["contrast_std"] < 0.15:
+            tips.append("Flat: try adjust contrast +0.25 or auto_enhance")
+        if stats["mean_saturation"] < 0.12:
+            tips.append("Muted colours: try adjust vibrance +0.3")
+        cast = stats["color_cast_rgb"]
+        if max(map(abs, cast)) > 0.05:
+            tips.append("Colour cast: try auto_enhance (auto white balance) or adjust temperature/tint")
+        if sharp < 1.0:
+            tips.append("Soft: try sharpen amount 1.0")
+        stats["suggestions"] = tips
+        return stats
+
+    @mcp.tool()
+    def image_compare(a: str, b: str, output: Optional[str] = None) -> dict[str, Any]:
+        """Compare two images (e.g. before/after): difference metrics plus a side-by-side image."""
+        import numpy as np
+
+        pa, pb = res(a), res(b)
+        ia, ib = I.load_image(pa).convert("RGB"), I.load_image(pb).convert("RGB")
+        ibr = ib.resize(ia.size)
+        x, y = np.asarray(ia, np.float32), np.asarray(ibr, np.float32)
+        mse = float(((x - y) ** 2).mean())
+        psnr = 99.0 if mse == 0 else float(10 * np.log10(255 ** 2 / mse))
+        h = 600
+        sa = ia.resize((max(1, int(ia.width * h / ia.height)), h))
+        sb = ib.resize((max(1, int(ib.width * h / ib.height)), h))
+        side = Image.new("RGB", (sa.width + sb.width + 10, h), "white")
+        side.paste(sa, (0, 0))
+        side.paste(sb, (sa.width + 10, 0))
+        out = img_out(pa.name, "compare", output, "jpg", ".jpg", [pa, pb])
+        I.save_image(side, out)
+        return done("image_compare", {}, [pa, pb], [out], mean_abs_diff=round(float(np.abs(x - y).mean()), 3),
+                    psnr_db=round(psnr, 2), same_size=ia.size == ib.size)
+
+    # ================================================================ video
+
+    @mcp.tool()
+    def video_edit(input: str, operations: list[dict[str, Any]], start: Optional[float] = None,
+                   end: Optional[float] = None, output: Optional[str] = None, quality: int = 18,
+                   preset: str = "medium") -> dict[str, Any]:
+        """Edit a video with a pipeline of operations, rendered in one pass. Optional start/end trims first.
+        Ops: crop (incl. aspect '9:16'), resize, rotate, flip, adjust, color_balance, filter (looks), curves,
+        lut, blur, sharpen, denoise, vignette, grain, pixelate, stabilize, fade, fps, text (styled titles with
+        start/end/fade), overlay (logo/image/video picture-in-picture, optional chroma_key), volume, mute,
+        normalize_audio. See list_operations('video'). quality = CRF (lower is better, 18 is near-lossless).
+        Output .mp4 (default), .mov, .mkv or .webm."""
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="edit", ext=".mp4", inputs=[src])
+        V.edit_video(src, out, operations, res, ws.tmp_file, start=start, end=end, crf=quality, preset=preset)
+        return done("video_edit", {"operations": operations, "start": start, "end": end}, [src], [out])
+
+    @mcp.tool()
+    def video_trim(input: str, start: float = 0, end: Optional[float] = None, duration: Optional[float] = None,
+                   fast_copy: bool = False, output: Optional[str] = None) -> dict[str, Any]:
+        """Cut out a section (seconds). fast_copy=true is instant and lossless but snaps to keyframes."""
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="trim", ext=src.suffix or ".mp4", inputs=[src])
+        V.trim(src, out, start, end, duration, fast_copy)
+        return done("video_trim", {"start": start, "end": end, "duration": duration}, [src], [out])
+
+    @mcp.tool()
+    def video_concat(inputs: list[str], transition: str = "none", transition_duration: float = 0.5,
+                     transitions: Optional[list[str]] = None, width: Optional[int] = None,
+                     height: Optional[int] = None, fps: Optional[float] = None, fit: str = "fit",
+                     output: Optional[str] = None) -> dict[str, Any]:
+        """Join clips in order, optionally with transitions (fade, dissolve, wipeleft, slideup, circleopen,
+        zoomin, ... see list_operations('video')). transitions gives one per gap. Clips of different sizes
+        are scaled to the first clip's size (or width/height) with fit or fill."""
+        srcs = [res(p) for p in inputs]
+        out = ws.output_path(output, stem=srcs[0].name, op="concat", ext=".mp4", inputs=srcs)
+        V.concat(srcs, out, transition=transition, transition_duration=transition_duration, width=width,
+                 height=height, fps=fps, fit=fit, transitions=transitions)
+        return done("video_concat", {"transition": transition, "transitions": transitions}, srcs, [out])
+
+    @mcp.tool()
+    def video_speed(input: str, factor: float, keep_audio: bool = True, smooth_slowmo: bool = False,
+                    output: Optional[str] = None) -> dict[str, Any]:
+        """Change speed: 2 = twice as fast, 0.5 = slow motion. Audio keeps its pitch. smooth_slowmo
+        interpolates new frames (slow to render, smoother result)."""
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op=f"speed{factor:g}x", ext=".mp4", inputs=[src])
+        V.speed(src, out, factor, keep_audio, smooth_slowmo)
+        return done("video_speed", {"factor": factor}, [src], [out])
+
+    @mcp.tool()
+    def video_reverse(input: str, output: Optional[str] = None) -> dict[str, Any]:
+        """Play a clip backwards (video and audio). Clips must be under 2 minutes."""
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="reverse", ext=".mp4", inputs=[src])
+        V.reverse(src, out)
+        return done("video_reverse", {}, [src], [out])
+
+    @mcp.tool()
+    def video_add_audio(video: str, audio: str, mode: str = "replace", audio_volume: float = 1.0,
+                        video_volume: float = 1.0, start_at: float = 0, loop_audio: bool = False,
+                        fade_in: float = 0, fade_out: float = 0, duck: bool = False,
+                        output: Optional[str] = None) -> dict[str, Any]:
+        """Add music/voice to a video. mode replace (swap the soundtrack) or mix (keep original sound).
+        duck lowers the music whenever the original audio is loud (e.g. speech). Trimmed to the video length."""
+        v, a = res(video), res(audio)
+        out = ws.output_path(output, stem=v.name, op="audio", ext=".mp4", inputs=[v, a])
+        V.add_audio(v, a, out, mode=mode, audio_volume=audio_volume, video_volume=video_volume, start_at=start_at,
+                    loop_audio=loop_audio, fade_in=fade_in, fade_out=fade_out, duck=duck)
+        return done("video_add_audio", {"mode": mode, "audio_volume": audio_volume}, [v, a], [out])
+
+    @mcp.tool()
+    def video_extract_audio(input: str, format: str = "wav", output: Optional[str] = None) -> dict[str, Any]:
+        """Save a video's soundtrack as wav, mp3, m4a, flac, ogg or opus."""
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="audio", ext="." + format.lstrip("."), inputs=[src])
+        V.extract_audio(src, out)
+        return done("video_extract_audio", {"format": format}, [src], [out])
+
+    @mcp.tool()
+    def video_extract_frames(input: str, count: Optional[int] = None, every_seconds: Optional[float] = None,
+                             times: Optional[list[float]] = None, format: str = "png", width: Optional[int] = None,
+                             output_folder: Optional[str] = None) -> dict[str, Any]:
+        """Export stills: `count` evenly spaced frames, one every `every_seconds`, or at exact `times`."""
+        src = res(input)
+        folder = ws.outputs_dir / (output_folder or f"{src.stem}.frames")
+        outs = V.extract_frames(src, folder, every_seconds=every_seconds, count=count, times=times, fmt=format, width=width)
+        return done("video_extract_frames", {"count": count, "every_seconds": every_seconds, "times": times}, [src], outs,
+                    folder=str(folder))
+
+    @mcp.tool()
+    def video_from_images(images: list[str], duration: float = 3.0, durations: Optional[list[float]] = None,
+                          width: int = 1920, height: int = 1080, fps: float = 30, transition: str = "fade",
+                          transition_duration: float = 0.6, ken_burns: Optional[str] = "auto", fit: str = "fill",
+                          audio: Optional[str] = None, output: Optional[str] = None) -> dict[str, Any]:
+        """Slideshow from photos with smooth Ken Burns motion (auto cycles zoom/pan; or zoom_in, zoom_out,
+        pan_left, pan_right, pan_up, pan_down, null) and transitions between slides. Optional music."""
+        srcs = [res(p) for p in images]
+        aud = res(audio) if audio else None
+        out = ws.output_path(output, stem=srcs[0].name, op="slideshow", ext=".mp4", inputs=srcs)
+        V.slideshow(srcs, out, ws.tmp_file, duration=duration, durations=durations, width=width, height=height, fps=fps,
+                    transition=transition, transition_duration=transition_duration, ken_burns=ken_burns, fit=fit, audio=aud)
+        return done("video_from_images", {"duration": duration, "transition": transition}, srcs + ([aud] if aud else []), [out])
+
+    @mcp.tool()
+    def video_subtitles(input: str, srt: Optional[str] = None, cues: Optional[list[dict[str, Any]]] = None,
+                        burn: bool = True, style: Optional[dict[str, Any]] = None,
+                        output: Optional[str] = None) -> dict[str, Any]:
+        """Add captions from an .srt file or cues [{start, end, text}]. burn=true draws them into the picture
+        (style takes any text-op options: size, color, font, stroke_width, background, anchor, margin);
+        burn=false adds a switchable subtitle track. Also writes the .srt next to the output."""
+        src = res(input)
+        if srt:
+            cue_list = V.parse_srt(res(srt).read_text(encoding="utf-8", errors="replace"))
+        elif cues:
+            cue_list = cues
+        else:
+            raise MediaError("Give srt (path) or cues.")
+        out = ws.output_path(output, stem=src.name, op="subtitled", ext=".mp4", inputs=[src])
+        V.subtitles(src, out, cue_list, ws.tmp_file, res, burn=burn, style=style)
+        srt_out = out.with_suffix(".srt")
+        srt_out.write_text(V.to_srt(cue_list), encoding="utf-8")
+        return done("video_subtitles", {"burn": burn, "cues": len(cue_list)}, [src], [out], srt=str(srt_out))
+
+    @mcp.tool()
+    def video_export(input: str, format: str = "mp4", width: Optional[int] = None, fps: Optional[float] = None,
+                     quality: int = 20, start: Optional[float] = None, duration: Optional[float] = None,
+                     output: Optional[str] = None) -> dict[str, Any]:
+        """Convert/compress for delivery: mp4 (H.264), webm (VP9), mov, mkv, or gif (high-quality palette).
+        width scales (keeps ratio). quality is CRF (lower = bigger/better)."""
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="export", ext="." + format.lstrip("."), inputs=[src])
+        V.export(src, out, width=width, fps=fps, crf=quality, start=start, duration=duration)
+        return done("video_export", {"format": format, "width": width}, [src], [out])
+
+    @mcp.tool()
+    def video_detect_scenes(input: str, threshold: float = 0.3) -> dict[str, Any]:
+        """Find shot changes. Returns scenes [{scene, start, end}] (threshold 0.2 = sensitive, 0.5 = only hard cuts)."""
+        src = res(input)
+        return {"scenes": V.detect_scenes(src, threshold)}
+
+    @mcp.tool()
+    def video_split(input: str, times: Optional[list[float]] = None, every: Optional[float] = None) -> dict[str, Any]:
+        """Split a video into parts at the given times (seconds) or every N seconds."""
+        src = res(input)
+        outs = V.split(src, ws.outputs_dir, src.stem, times=times, every=every)
+        return done("video_split", {"times": times, "every": every}, [src], outs)
+
+    @mcp.tool()
+    def video_stack(inputs: list[str], layout: str = "horizontal", height: int = 720, columns: int = 2,
+                    output: Optional[str] = None) -> dict[str, Any]:
+        """Show clips together: horizontal (side by side), vertical, or grid. Uses the first clip's audio."""
+        srcs = [res(p) for p in inputs]
+        out = ws.output_path(output, stem=srcs[0].name, op="stack", ext=".mp4", inputs=srcs)
+        V.stack(srcs, out, layout, height, columns)
+        return done("video_stack", {"layout": layout}, srcs, [out])
+
+    @mcp.tool()
+    def video_green_screen(foreground: str, background: str, color: Any = "#00ff00", similarity: float = 0.15,
+                           blend: float = 0.08, output: Optional[str] = None) -> dict[str, Any]:
+        """Key out a green (or any colour) screen and place the subject over a background image or video."""
+        fg, bg = res(foreground), res(background)
+        out = ws.output_path(output, stem=fg.name, op="keyed", ext=".mp4", inputs=[fg, bg])
+        V.green_screen(fg, bg, out, color=color, similarity=similarity, blend=blend)
+        return done("video_green_screen", {"color": color, "similarity": similarity}, [fg, bg], [out])
+
+    @mcp.tool()
+    def timeline_render(timeline: dict[str, Any], output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
+        """Render a full edit from one JSON timeline (like a video editor's timeline):
+        {width, height, fps, fit, clips:[{path, start, end, duration (images), operations, transition,
+        transition_duration, ken_burns, volume, mute, speed}], text:[{text, start, end, + text style}],
+        overlays:[{path, start, end, anchor, width, opacity}], audio:[{path, start, volume, fade_in, fade_out,
+        trim_start, duration, loop}], keep_clip_audio, duck_music, fade_in, fade_out, color_grade:[video ops]}.
+        Clips can be videos or photos. list_operations('video') shows an example."""
+        out = ws.output_path(output, stem="timeline", op="render", ext=".mp4")
+        meta = T.render_timeline(timeline, out, res, ws.tmp_file, crf=quality)
+        srcs = [res(c["path"]) for c in timeline.get("clips", [])]
+        return done("timeline_render", {"timeline": timeline}, srcs, [out], **meta)
+
+    # ================================================================ audio
+
+    @mcp.tool()
+    def audio_edit(input: str, operations: list[dict[str, Any]], start: Optional[float] = None,
+                   end: Optional[float] = None, output: Optional[str] = None, format: Optional[str] = None) -> dict[str, Any]:
+        """Edit audio (or a video's soundtrack) with a pipeline: volume, normalize (LUFS), fade, tempo,
+        pitch (semitones), eq (bass/mid/treble/highpass/lowpass), denoise, echo (room/hall), compress,
+        trim_silence, reverse, channels, sample_rate, lofi. Optional start/end trim. Output wav/mp3/m4a/flac/ogg."""
+        src = res(input)
+        ext = "." + format.lstrip(".") if format else (src.suffix if kind_of(src) == "audio" else ".wav")
+        out = ws.output_path(output, stem=src.name, op="edit", ext=ext, inputs=[src])
+        A.edit_audio(src, out, operations, start=start, end=end)
+        return done("audio_edit", {"operations": operations, "start": start, "end": end}, [src], [out])
+
+    @mcp.tool()
+    def audio_mix(tracks: list[dict[str, Any]], duration: Optional[float] = None, output: Optional[str] = None) -> dict[str, Any]:
+        """Mix several sounds into one: tracks [{path, start (where it begins), volume, trim_start, duration,
+        fade_in, fade_out, loop}]. A limiter prevents clipping."""
+        srcs = [res(t["path"]) for t in tracks]
+        out = ws.output_path(output, stem=srcs[0].name, op="mix", ext=".wav", inputs=srcs)
+        A.mix(tracks, out, res, duration=duration)
+        return done("audio_mix", {"tracks": tracks}, srcs, [out])
+
+    @mcp.tool()
+    def audio_concat(inputs: list[str], crossfade: float = 0, output: Optional[str] = None) -> dict[str, Any]:
+        """Join audio files end to end, optionally crossfading (seconds)."""
+        srcs = [res(p) for p in inputs]
+        out = ws.output_path(output, stem=srcs[0].name, op="concat", ext=".wav", inputs=srcs)
+        A.concat(srcs, out, crossfade)
+        return done("audio_concat", {"crossfade": crossfade}, srcs, [out])
+
+    @mcp.tool()
+    def audio_generate(kind: str = "tone", duration: float = 3.0, frequency: float = 440, volume: float = 0.5,
+                       output: Optional[str] = None) -> dict[str, Any]:
+        """Generate audio: tone (sine at frequency Hz), silence, white_noise, pink_noise, brown_noise."""
+        out = ws.output_path(output, stem=kind, op="generated", ext=".wav")
+        A.generate(out, kind, duration, frequency, volume)
+        return done("audio_generate", {"kind": kind, "duration": duration}, [], [out])
+
+    @mcp.tool()
+    def audio_analyze(input: str, silence_db: float = -40, min_silence: float = 0.5) -> dict[str, Any]:
+        """Measure loudness (integrated LUFS, true peak, range), volume, and find silent sections."""
+        return A.analyze(res(input), silence_db, min_silence)
+
+    @mcp.tool()
+    def audio_beats(input: str, sensitivity: float = 1.5) -> dict[str, Any]:
+        """Estimate beat/onset times (seconds) so cuts can land on the music."""
+        times = A.beats(res(input), sensitivity)
+        bpm = None
+        if len(times) > 3:
+            import numpy as np
+
+            iv = np.diff(times)
+            med = float(np.median(iv))
+            bpm = round(60 / med, 1) if med > 0 else None
+        return {"beats": times, "count": len(times), "estimated_bpm": bpm}
+
+    @mcp.tool()
+    def audio_waveform(input: str, width: int = 1600, height: int = 300, color: str = "#4fc3f7",
+                       output: Optional[str] = None) -> dict[str, Any]:
+        """Draw the audio waveform as a PNG."""
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="waveform", ext=".png", inputs=[src])
+        A.waveform(src, out, width, height, color)
+        return done("audio_waveform", {}, [src], [out])
+
+    # ================================================================ motion graphics
+
+    @mcp.tool()
+    def motion_render(scene: dict[str, Any], output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
+        """Render a keyframed motion-graphics scene (After Effects-style) to video. Scene JSON:
+        {width, height, fps, duration, background (colour | {gradient:[..]} | {image} | {video}), transparent,
+        layers:[{type: text|rect|ellipse|line|image|video, start, end, x, y (px or '50%'), anchor_point,
+        text/size/color/font/bold/stroke..., width/height/radius, scale, rotation, opacity, blur,
+        in:{preset, duration}, out:{preset, duration}, animate:{prop:[{t, v, ease}]}, blend_mode}], audio}.
+        See list_operations('motion') for presets/easings. Output .mp4, .mov/.webm (transparent) or .gif."""
+        out = ws.output_path(output, stem="motion", op="render", ext=".mp4")
+        M.render(scene, out, res, ws.tmp_file, crf=quality)
+        return done("motion_render", {"scene": scene}, [], [out])
+
+    @mcp.tool()
+    def motion_preview(scene: dict[str, Any], time: float = 1.0, max_size: int = 960) -> Any:
+        """Render ONE frame of a motion scene at `time` seconds and return it as an image, to check layout
+        and timing before a full render."""
+        im = M.render_frame(scene, time, res).convert("RGB")
+        im.thumbnail((max_size, max_size))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        return MCPImage(data=buf.getvalue(), format="jpeg")
+
+    @mcp.tool()
+    def motion_template(name: str, params: Optional[dict[str, Any]] = None, render: bool = True,
+                        output: Optional[str] = None) -> dict[str, Any]:
+        """Ready-made animations: title_card {title, subtitle}, lower_third {name, role, transparent},
+        kinetic_text {text | words}, typewriter {text}, countdown {from}, logo_reveal {logo, tagline},
+        quote {text, author}, end_card {title, button}. Common params: width, height, duration, style
+        (dark, light, neon, cinematic, sakura), accent, font. Returns the scene JSON (edit it and call
+        motion_render for custom versions) and, if render=true, the rendered video."""
+        scene = M.template(name, params or {})
+        result: dict[str, Any] = {"scene": scene}
+        if render:
+            ext = ".mov" if scene.get("transparent") else ".mp4"
+            out = ws.output_path(output, stem=name, op="template", ext=ext)
+            M.render(scene, out, res, ws.tmp_file)
+            result.update(done("motion_template", {"name": name, "params": params}, [], [out]))
+        return result
+
+    return mcp
+
+
+def _grid(ims: list[Image.Image], labels: list[str], columns: int, max_width: int) -> Image.Image:
+    cw = max(1, max_width // columns)
+    cells = []
+    for im in ims:
+        im = im.copy()
+        im.thumbnail((cw, cw))
+        cells.append(im)
+    ch = max(c.height for c in cells)
+    rows = (len(cells) + columns - 1) // columns
+    sheet = Image.new("RGB", (columns * cw, rows * (ch + 28)), (20, 20, 20))
+    d = ImageDraw.Draw(sheet)
+    font = load_font(None, 18)
+    for k, (c, lab) in enumerate(zip(cells, labels)):
+        r, col = divmod(k, columns)
+        x, y = col * cw + (cw - c.width) // 2, r * (ch + 28)
+        sheet.paste(c, (x, y))
+        d.text((col * cw + 6, y + ch + 4), lab, fill=(230, 230, 230), font=font)
+    return sheet
+
+
+def main() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="AI Media Toolkit MCP server")
+    ap.add_argument("--workspace", help="workspace folder (default: $AI_MEDIA_WORKSPACE or ~/AIMediaWorkspace)")
+    ap.add_argument("--transport", default="stdio", choices=["stdio", "sse", "streamable-http"])
+    ap.add_argument("--check", action="store_true", help="print a dependency check and exit")
+    a = ap.parse_args()
+    ws = Workspace(a.workspace) if a.workspace else Workspace()
+    if a.check:
+        t = find_tools()
+        print(f"ai-media-toolkit {__version__}\nworkspace: {ws.root}\nffmpeg: {t.ffmpeg}\nffprobe: {t.ffprobe}\n"
+              f"font: {find_font(None)}")
+        sys.exit(0 if t.ffmpeg and t.ffprobe else 1)
+    build_server(ws).run(a.transport)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "ai-media-toolkit": {
+      "type": "stdio",
+      "command": "ai-media-toolkit",
+      "args": ["--workspace", "./media-workspace"]
+    }
+  }
+}

@@ -1,0 +1,463 @@
+"""Shared plumbing: errors, the workspace/project model, ffmpeg helpers, fonts.
+
+Design rules (AI-first):
+  * Every tool reads inputs and writes a NEW file. Inputs are never modified.
+  * Relative paths resolve inside the current project folder.
+  * Every operation is logged to the project's history.jsonl so an AI (or a
+    person) can see exactly how an output was produced and reproduce it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
+
+
+try:  # mcp >= 2: ToolError messages reach the model; other exceptions are hidden
+    from mcp.server.mcpserver.exceptions import ToolError as _ErrorBase
+except ImportError:  # pragma: no cover - mcp 1.x
+    try:
+        from mcp.server.fastmcp.exceptions import ToolError as _ErrorBase  # type: ignore[no-redef]
+    except ImportError:
+        _ErrorBase = Exception  # type: ignore[misc,assignment]
+
+
+class MediaError(_ErrorBase):  # type: ignore[valid-type,misc]
+    """An error with a message written for the AI caller: what went wrong and how to fix it."""
+
+
+# --------------------------------------------------------------------------- workspace
+
+
+def _default_root() -> Path:
+    env = os.environ.get("AI_MEDIA_WORKSPACE")
+    if env:
+        return Path(env).expanduser().resolve()
+    return (Path.home() / "AIMediaWorkspace").resolve()
+
+
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def safe_name(name: str) -> str:
+    cleaned = _SAFE_NAME.sub("-", name.strip()).strip("-.")
+    return cleaned or "untitled"
+
+
+class Workspace:
+    """A root folder holding projects. Each project has inputs/, outputs/, tmp/ and history.jsonl."""
+
+    def __init__(self, root: Path | str | None = None):
+        self.root = Path(root).expanduser().resolve() if root else _default_root()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self.project = "default"
+        self._ensure_project(self.project)
+
+    # ---- projects
+    @property
+    def project_dir(self) -> Path:
+        return self.root / "projects" / self.project
+
+    @property
+    def outputs_dir(self) -> Path:
+        return self.project_dir / "outputs"
+
+    @property
+    def tmp_dir(self) -> Path:
+        d = self.project_dir / "tmp"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _ensure_project(self, name: str) -> Path:
+        d = self.root / "projects" / name
+        for sub in ("inputs", "outputs", "tmp"):
+            (d / sub).mkdir(parents=True, exist_ok=True)
+        return d
+
+    def open_project(self, name: str) -> dict[str, Any]:
+        name = safe_name(name)
+        self._ensure_project(name)
+        self.project = name
+        return self.info()
+
+    def list_projects(self) -> list[str]:
+        base = self.root / "projects"
+        return sorted(p.name for p in base.iterdir() if p.is_dir()) if base.exists() else []
+
+    def info(self) -> dict[str, Any]:
+        return {
+            "workspace_root": str(self.root),
+            "project": self.project,
+            "project_dir": str(self.project_dir),
+            "inputs_dir": str(self.project_dir / "inputs"),
+            "outputs_dir": str(self.outputs_dir),
+            "projects": self.list_projects(),
+        }
+
+    # ---- paths
+    def resolve_input(self, path: str) -> Path:
+        if not path:
+            raise MediaError("No input path given.")
+        p = Path(path).expanduser()
+        candidates = [p] if p.is_absolute() else [
+            self.project_dir / p,
+            self.project_dir / "inputs" / p,
+            self.outputs_dir / p,
+            Path.cwd() / p,
+        ]
+        for c in candidates:
+            if c.exists():
+                return c.resolve()
+        raise MediaError(
+            f"Input not found: {path!r}. Relative paths are looked up in the project folder "
+            f"({self.project_dir}), its inputs/ and outputs/. Use media_list to see available files."
+        )
+
+    def output_path(
+        self,
+        output: str | None,
+        *,
+        stem: str,
+        op: str,
+        ext: str,
+        inputs: list[Path] | None = None,
+        overwrite: bool = False,
+    ) -> Path:
+        """Pick where to write. Never returns an input path; never silently overwrites."""
+        ext = ext if ext.startswith(".") else "." + ext
+        if output:
+            p = Path(output).expanduser()
+            if not p.is_absolute():
+                p = self.outputs_dir / p
+            if not p.suffix:
+                p = p.with_suffix(ext)
+            p = p.resolve()
+            if not self._output_allowed(p):
+                raise MediaError(
+                    f"Refusing to write outside the workspace: {p}. Give a relative output name, "
+                    "or set AI_MEDIA_ALLOW_ANY_OUTPUT=1 to allow writing anywhere."
+                )
+        else:
+            base = safe_name(f"{Path(stem).stem}.{op}")
+            p = self.outputs_dir / f"{base}{ext}"
+        if inputs and any(p == i.resolve() for i in inputs):
+            raise MediaError("Output path is the same as an input. Tools never modify inputs; choose another name.")
+        if p.exists() and not overwrite:
+            n = 2
+            while True:
+                cand = p.with_name(f"{p.stem}-{n}{p.suffix}")
+                if not cand.exists():
+                    p = cand
+                    break
+                n += 1
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def _output_allowed(self, p: Path) -> bool:
+        if os.environ.get("AI_MEDIA_ALLOW_ANY_OUTPUT") == "1":
+            return True
+        try:
+            p.relative_to(self.root)
+            return True
+        except ValueError:
+            return False
+
+    def tmp_file(self, suffix: str) -> Path:
+        stamp = f"{time.time_ns()}"
+        return self.tmp_dir / f"tmp-{stamp}{suffix}"
+
+    def clean_tmp(self) -> None:
+        shutil.rmtree(self.project_dir / "tmp", ignore_errors=True)
+
+    # ---- history
+    def log(self, tool: str, params: dict[str, Any], inputs: list[Path], outputs: list[Path]) -> None:
+        entry = {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "tool": tool,
+            "params": _jsonable(params),
+            "inputs": [str(p) for p in inputs],
+            "outputs": [str(p) for p in outputs],
+        }
+        with self._lock, open(self.project_dir / "history.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+    def history(self, limit: int = 50) -> list[dict[str, Any]]:
+        f = self.project_dir / "history.jsonl"
+        if not f.exists():
+            return []
+        lines = f.read_text(encoding="utf-8").splitlines()[-limit:]
+        return [json.loads(line) for line in lines if line.strip()]
+
+    def list_media(self, subdir: str = "") -> list[dict[str, Any]]:
+        base = self.project_dir / subdir if subdir else self.project_dir
+        out = []
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and "tmp" not in p.relative_to(self.project_dir).parts and p.suffix.lower() in (
+                IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS | {".json", ".srt", ".cube"}
+            ):
+                out.append({
+                    "path": str(p.relative_to(self.project_dir)),
+                    "kind": kind_of(p),
+                    "bytes": p.stat().st_size,
+                })
+        return out
+
+
+def _jsonable(v: Any) -> Any:
+    if isinstance(v, dict):
+        return {k: _jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_jsonable(x) for x in v]
+    if isinstance(v, (str, int, float, bool)) or v is None:
+        return v
+    if isinstance(v, Path):
+        return str(v)
+    if hasattr(v, "model_dump"):
+        return v.model_dump()
+    return str(v)
+
+
+def kind_of(p: Path) -> str:
+    s = p.suffix.lower()
+    if s in IMAGE_EXTS:
+        return "image"
+    if s in VIDEO_EXTS:
+        return "video"
+    if s in AUDIO_EXTS:
+        return "audio"
+    return "other"
+
+
+# --------------------------------------------------------------------------- ffmpeg
+
+
+@dataclass
+class Tools:
+    ffmpeg: str | None
+    ffprobe: str | None
+
+
+def find_tools() -> Tools:
+    return Tools(
+        ffmpeg=os.environ.get("AI_MEDIA_FFMPEG") or shutil.which("ffmpeg"),
+        ffprobe=os.environ.get("AI_MEDIA_FFPROBE") or shutil.which("ffprobe"),
+    )
+
+
+def _need(binary: str | None, name: str) -> str:
+    if not binary:
+        raise MediaError(
+            f"{name} was not found. Install it (macOS: `brew install ffmpeg`, Ubuntu: `sudo apt install ffmpeg`) "
+            f"or set AI_MEDIA_FFMPEG / AI_MEDIA_FFPROBE to its path."
+        )
+    return binary
+
+
+def run_ffmpeg(args: list[str], *, timeout: float = 1800, input_bytes: bytes | None = None) -> str:
+    exe = _need(find_tools().ffmpeg, "ffmpeg")
+    cmd = [exe, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", *args]
+    if input_bytes is not None:
+        cmd.remove("-nostdin")
+    try:
+        res = subprocess.run(cmd, input=input_bytes, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise MediaError(f"ffmpeg timed out after {timeout}s") from e
+    if res.returncode != 0:
+        tail = res.stderr.decode("utf-8", "replace").strip().splitlines()[-12:]
+        raise MediaError("ffmpeg failed:\n" + "\n".join(tail))
+    return res.stderr.decode("utf-8", "replace")
+
+
+def ffmpeg_capture(args: list[str], *, timeout: float = 600) -> str:
+    """Run ffmpeg and return stderr even on success (used for analysis filters)."""
+    exe = _need(find_tools().ffmpeg, "ffmpeg")
+    cmd = [exe, "-hide_banner", "-nostdin", *args]
+    res = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    if res.returncode != 0:
+        tail = res.stderr.decode("utf-8", "replace").strip().splitlines()[-12:]
+        raise MediaError("ffmpeg failed:\n" + "\n".join(tail))
+    return res.stderr.decode("utf-8", "replace")
+
+
+_FILTER_CACHE: set[str] | None = None
+
+
+def ffmpeg_has_filter(name: str) -> bool:
+    global _FILTER_CACHE
+    if _FILTER_CACHE is None:
+        exe = find_tools().ffmpeg
+        if not exe:
+            return False
+        out = subprocess.run([exe, "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        _FILTER_CACHE = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and len(parts[0]) == 3:
+                _FILTER_CACHE.add(parts[1])
+    return name in _FILTER_CACHE
+
+
+def probe(path: Path) -> dict[str, Any]:
+    """Describe any media file: kind, size, duration, fps, codecs, audio info."""
+    path = Path(path)
+    info: dict[str, Any] = {"path": str(path), "bytes": path.stat().st_size, "kind": kind_of(path)}
+    if info["kind"] == "image" and path.suffix.lower() != ".gif":
+        from PIL import Image
+
+        with Image.open(path) as im:
+            info.update(width=im.width, height=im.height, mode=im.mode, format=im.format,
+                        has_alpha=im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info)
+        return info
+    exe = _need(find_tools().ffprobe, "ffprobe")
+    res = subprocess.run(
+        [exe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        raise MediaError(f"Could not read media file {path}: {res.stderr.strip()[-300:]}")
+    data = json.loads(res.stdout or "{}")
+    fmt = data.get("format", {})
+    if fmt.get("duration"):
+        info["duration"] = round(float(fmt["duration"]), 3)
+    info["container"] = fmt.get("format_name")
+    v = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+    a = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
+    if v:
+        info.update(width=v.get("width"), height=v.get("height"), video_codec=v.get("codec_name"),
+                    pix_fmt=v.get("pix_fmt"))
+        rate = v.get("avg_frame_rate") or v.get("r_frame_rate") or "0/1"
+        try:
+            n, d = rate.split("/")
+            info["fps"] = round(float(n) / float(d), 3) if float(d) else None
+        except ValueError:
+            info["fps"] = None
+        if v.get("nb_frames"):
+            info["frames"] = int(v["nb_frames"])
+        rot = None
+        for sd in v.get("side_data_list", []) or []:
+            if "rotation" in sd:
+                rot = sd["rotation"]
+        if rot:
+            info["rotation"] = rot
+    if a:
+        info.update(audio_codec=a.get("codec_name"), sample_rate=int(a.get("sample_rate", 0) or 0),
+                    channels=a.get("channels"))
+    info["has_video"] = v is not None and info["kind"] != "audio"
+    info["has_audio"] = a is not None
+    if info["kind"] == "other":
+        info["kind"] = "video" if v is not None else ("audio" if a is not None else "other")
+    return info
+
+
+def summary(path: Path) -> dict[str, Any]:
+    """Short description returned with every tool result so the AI sees what it made."""
+    try:
+        p = probe(path)
+    except Exception as e:  # pragma: no cover - defensive
+        return {"path": str(path), "error": str(e)}
+    keep = ("path", "kind", "width", "height", "duration", "fps", "has_audio", "bytes")
+    return {k: p[k] for k in keep if k in p}
+
+
+# --------------------------------------------------------------------------- fonts
+
+_FONT_DIRS = [
+    "/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts",
+    str(Path.home() / "Library/Fonts"), "/usr/share/fonts", "/usr/local/share/fonts",
+    str(Path.home() / ".fonts"), "C:/Windows/Fonts",
+]
+_DEFAULT_FONT_NAMES = ["Helvetica.ttc", "Arial.ttf", "DejaVuSans.ttf", "Inter-Regular.otf",
+                       "LiberationSans-Regular.ttf", "FreeSans.ttf", "arial.ttf"]
+_font_index: dict[str, str] | None = None
+
+
+def _index_fonts() -> dict[str, str]:
+    global _font_index
+    if _font_index is None:
+        _font_index = {}
+        for d in _FONT_DIRS:
+            if os.path.isdir(d):
+                for root, _, files in os.walk(d):
+                    for f in files:
+                        if f.lower().endswith((".ttf", ".otf", ".ttc")):
+                            _font_index.setdefault(f.lower(), os.path.join(root, f))
+    return _font_index
+
+
+def find_font(font: str | None = None, bold: bool = False) -> str | None:
+    """Resolve a font by file path, file name, or family-name fragment ('Inter', 'DejaVu Sans Bold')."""
+    if font and os.path.isfile(os.path.expanduser(font)):
+        return os.path.expanduser(font)
+    idx = _index_fonts()
+    if font:
+        key = font.lower().replace(" ", "")
+        matches = [p for n, p in idx.items() if key in n.replace(" ", "").replace("-", "").replace("_", "")
+                   or key in n.replace(" ", "")]
+        if bold:
+            bolds = [p for p in matches if "bold" in os.path.basename(p).lower()]
+            matches = bolds or matches
+        else:
+            plain = [p for p in matches if not any(w in os.path.basename(p).lower()
+                                                   for w in ("bold", "italic", "oblique", "light", "thin"))]
+            matches = plain or matches
+        if matches:
+            return sorted(matches, key=len)[0]
+    names = [n.replace("Regular", "Bold").replace(".ttf", "-Bold.ttf") if bold and "Regular" not in n else n
+             for n in _DEFAULT_FONT_NAMES]
+    for n in (names if bold else []) + _DEFAULT_FONT_NAMES:
+        if n.lower() in idx:
+            return idx[n.lower()]
+    return next(iter(idx.values()), None)
+
+
+def load_font(font: str | None, size: int, bold: bool = False):
+    from PIL import ImageFont
+
+    path = find_font(font, bold)
+    if path:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size)
+
+
+def parse_color(c: Any, default=(255, 255, 255, 255)) -> tuple[int, int, int, int]:
+    """'#RRGGBB', '#RRGGBBAA', 'red', [r,g,b], [r,g,b,a] -> RGBA tuple."""
+    from PIL import ImageColor
+
+    if c is None:
+        return default
+    if isinstance(c, (list, tuple)):
+        vals = [int(x) for x in c]
+        if len(vals) == 3:
+            vals.append(255)
+        if len(vals) != 4:
+            raise MediaError(f"Colour lists need 3 or 4 numbers, got {c!r}")
+        return tuple(max(0, min(255, v)) for v in vals)  # type: ignore[return-value]
+    s = str(c).strip()
+    if s.startswith("#") and len(s) == 9:
+        return tuple(int(s[i:i + 2], 16) for i in (1, 3, 5, 7))  # type: ignore[return-value]
+    try:
+        rgba = ImageColor.getcolor(s, "RGBA")
+    except ValueError as e:
+        raise MediaError(f"Unknown colour {c!r}. Use a name ('red'), hex ('#ff8800', '#ff880080') or [r,g,b,a].") from e
+    return rgba  # type: ignore[return-value]
+
+
+def ffmpeg_color(c: Any) -> str:
+    r, g, b, a = parse_color(c)
+    return f"0x{r:02x}{g:02x}{b:02x}@{a / 255:.3f}"

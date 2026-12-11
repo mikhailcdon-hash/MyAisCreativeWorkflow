@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ai-media-toolkit"
+version = "0.1.0"
+description = "A no-UI photo, video, audio and motion-graphics editor built for AI agents, served over MCP."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+  "mcp>=1.2",
+  "pillow>=10.1",
+  "numpy>=1.24",
+  "pydantic>=2.5",
+]
+
+[project.optional-dependencies]
+ai = ["rembg[cpu]>=2.0.50"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+ai-media-toolkit = "ai_media_toolkit.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_media_toolkit"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

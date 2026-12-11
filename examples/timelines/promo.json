@@ -1,0 +1,18 @@
+{
+  "width": 1920, "height": 1080, "fps": 30,
+  "clips": [
+    {"path": "inputs/intro.mp4", "start": 1.0, "end": 5.0, "transition": "dissolve", "transition_duration": 0.6,
+     "operations": [{"op": "filter", "name": "cinematic"}]},
+    {"path": "inputs/product.jpg", "duration": 3, "ken_burns": "zoom_in", "transition": "slideleft", "transition_duration": 0.5},
+    {"path": "inputs/broll.mp4", "speed": 1.5}
+  ],
+  "text": [
+    {"text": "Spring Collection", "start": 0.3, "end": 3.5, "size": 110, "bold": true, "anchor": "center", "shadow": true, "fade": 0.4},
+    {"text": "Out now", "start": 7.5, "size": 60, "anchor": "bottom_center", "margin": 120, "fade": 0.4}
+  ],
+  "overlays": [{"path": "inputs/logo.png", "anchor": "top_right", "width": 180, "opacity": 0.85}],
+  "audio": [{"path": "inputs/music.mp3", "volume": 0.5, "fade_in": 0.5, "fade_out": 1.5}],
+  "fade_in": 0.3,
+  "fade_out": 0.8,
+  "color_grade": [{"op": "vignette", "strength": 0.3}]
+}

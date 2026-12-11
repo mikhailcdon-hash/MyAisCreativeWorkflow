@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ai-media-toolkit": {
+      "command": "ai-media-toolkit",
+      "args": [],
+      "env": {
+        "AI_MEDIA_WORKSPACE": "~/AIMediaWorkspace"
+      }
+    }
+  }
+}

@@ -1,0 +1,74 @@
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def test_workspace_tools(call, ws, tmp_path):
+    info = call("workspace_info")
+    assert info["project"] == "default"
+    ext = tmp_path / "outside.png"
+    from PIL import Image
+    Image.new("RGB", (10, 10), "red").save(ext)
+    r = call("media_import", source=str(ext))
+    assert Path(r["output"]).parent.name == "inputs"
+    assert any(f["path"].endswith("outside.png") for f in call("media_list", subdir="inputs"))
+    assert call("media_probe", path="inputs/clip1.mp4")["fps"] == 30
+    assert call("history", limit=5)
+    ops = call("list_operations", category="all")
+    assert {"image_ops", "video_ops", "audio_ops", "motion"} <= set(ops)
+    one = call("list_operations", category="image", op="adjust")
+    assert one["image_ops"][0]["op"] == "adjust"
+    d = call("doctor")
+    assert d["ffmpeg"] and d["filters"]["xfade"]
+
+
+def test_preview_returns_images(call):
+    for p in ("inputs/photo.jpg", "inputs/clip1.mp4", "inputs/music.wav"):
+        content = call("media_preview", path=p)
+        item = content[0] if isinstance(content, (list, tuple)) else content
+        assert getattr(item, "type", None) == "image" or "image" in str(type(item)).lower(), content
+
+
+def test_output_outside_workspace_refused(call):
+    with pytest.raises(Exception) as e:
+        call("image_convert", input="inputs/photo.jpg", output="/tmp/escape.png")
+    assert "outside the workspace" in str(e.value)
+
+
+def test_projects_are_separate(call, ws):
+    call("project_open", name="Second Project")
+    assert call("workspace_info")["project"] == "Second-Project"
+    call("project_open", name="default")
+
+
+def test_real_stdio_session(tmp_path):
+    """Start the server as a subprocess and talk to it over MCP stdio, exactly like Claude does."""
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    params = StdioServerParameters(command=sys.executable, args=["-m", "ai_media_toolkit", "--workspace", str(tmp_path)],
+                                   env={**os.environ, "PYTHONPATH": src})
+
+    async def go():
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                tools = await s.list_tools()
+                names = {t.name for t in tools.tools}
+                assert {"image_edit", "video_edit", "motion_render", "timeline_render"} <= names
+                res = await s.call_tool("audio_generate", {"duration": 1})
+                text = res.content[0].text
+                assert json.loads(text)["ok"]
+                bad = await s.call_tool("media_probe", {"path": "missing.mov"})
+                is_err = getattr(bad, "is_error", None)
+                if is_err is None:
+                    is_err = getattr(bad, "isError", None)
+                assert is_err and "not found" in bad.content[0].text
+                return len(names)
+
+    assert asyncio.run(go()) >= 40

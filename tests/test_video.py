@@ -1,0 +1,154 @@
+import pytest
+
+from ai_media_toolkit import video_ops as V
+from ai_media_toolkit.core import probe
+from conftest import out_path
+
+VOPS = {
+    "crop": {"aspect": "9:16"},
+    "resize": {"width": 320, "mode": "fit"},
+    "rotate": {"degrees": 90},
+    "flip": {"direction": "horizontal"},
+    "adjust": {"brightness": 0.1, "contrast": 0.2, "saturation": 0.3, "hue_shift": 15, "temperature": 0.5},
+    "color_balance": {"shadows": [-0.1, 0, 0.1]},
+    "filter": {"name": "vintage"},
+    "curves": {"rgb": [[0, 0], [128, 150], [255, 255]]},
+    "lut": {"path": "inputs/warm.cube"},
+    "blur": {"radius": 4},
+    "sharpen": {"amount": 1.0},
+    "denoise": {"strength": 4},
+    "vignette": {"strength": 0.6},
+    "grain": {"amount": 0.3},
+    "pixelate": {"block_size": 12},
+    "stabilize": {},
+    "fade": {"fade_in": 0.5, "fade_out": 0.5},
+    "fps": {"fps": 24},
+    "text": {"text": "Title", "size": 48, "start": 0.5, "end": 3, "fade": 0.3, "anchor": "top", "background": [0, 0, 0, 120]},
+    "overlay": {"path": "inputs/logo.png", "anchor": "bottom_right", "width": 120, "opacity": 0.8, "start": 1, "end": 3},
+    "volume": {"db": -6},
+    "mute": {},
+    "normalize_audio": {"target_lufs": -16},
+}
+
+
+def test_every_video_op_is_covered():
+    assert set(VOPS) == set(V.VIDEO_OPS)
+
+
+@pytest.mark.parametrize("name", sorted(VOPS))
+def test_video_op(call, name):
+    r = call("video_edit", input="inputs/clip1.mp4", operations=[{"op": name, **VOPS[name]}], output=f"vop_{name}.mp4",
+             preset="ultrafast")
+    p = out_path(r)
+    info = probe(p)
+    assert info["has_video"] and abs(info["duration"] - 4) < 0.35
+    if name == "mute":
+        assert not info["has_audio"]
+    if name == "crop":
+        assert info["width"] < info["height"]
+    if name == "rotate":
+        assert (info["width"], info["height"]) == (360, 640)
+
+
+def test_chained_edit_with_trim(call):
+    r = call("video_edit", input="inputs/clip1.mp4", start=1, end=3, preset="ultrafast", operations=[
+        {"op": "crop", "aspect": "1:1"}, {"op": "resize", "width": 300}, {"op": "filter", "name": "teal_orange"},
+        {"op": "text", "text": "Hi", "anchor": "center"}, {"op": "overlay", "path": "inputs/clip2.mp4", "width": 100,
+                                                            "anchor": "top_left", "start": 0.5, "end": 1.5},
+        {"op": "fade", "fade_in": 0.3, "fade_out": 0.3}])
+    i = r["info"]
+    assert (i["width"], i["height"]) == (300, 300) and abs(i["duration"] - 2) < 0.2
+
+
+def test_trim_speed_reverse(call):
+    r = call("video_trim", input="inputs/clip1.mp4", start=1, end=2.5)
+    assert abs(r["info"]["duration"] - 1.5) < 0.15
+    r = call("video_trim", input="inputs/clip1.mp4", start=0, duration=2, fast_copy=True)
+    assert r["info"]["duration"] <= 2.2
+    r = call("video_speed", input="inputs/clip1.mp4", factor=2)
+    assert abs(r["info"]["duration"] - 2) < 0.2
+    r = call("video_speed", input="inputs/clip1.mp4", factor=0.5)
+    assert abs(r["info"]["duration"] - 8) < 0.3
+    r = call("video_reverse", input="inputs/clip2.mp4")
+    assert abs(r["info"]["duration"] - 3) < 0.2
+
+
+@pytest.mark.parametrize("transition", ["none", "fade", "wipeleft", "circleopen"])
+def test_concat(call, transition):
+    r = call("video_concat", inputs=["inputs/clip1.mp4", "inputs/square_silent.mp4", "inputs/clip2.mp4"],
+             transition=transition, transition_duration=0.5)
+    i = r["info"]
+    expected = 9 - (0 if transition == "none" else 1.0)
+    assert (i["width"], i["height"]) == (640, 360) and abs(i["duration"] - expected) < 0.3 and i["has_audio"]
+
+
+def test_mixed_transitions(call):
+    r = call("video_concat", inputs=["inputs/clip1.mp4", "inputs/clip2.mp4", "inputs/clip1.mp4"],
+             transitions=["slideleft", "none"], transition_duration=0.5)
+    out_path(r)
+
+
+def test_audio_in_and_out(call):
+    r = call("video_add_audio", video="inputs/clip1.mp4", audio="inputs/music.wav", mode="mix", audio_volume=0.5,
+             fade_out=1, duck=True)
+    assert r["info"]["has_audio"] and abs(r["info"]["duration"] - 4) < 0.2
+    r = call("video_add_audio", video="inputs/square_silent.mp4", audio="inputs/music.wav", mode="replace")
+    assert r["info"]["has_audio"]
+    for fmt in ("wav", "mp3", "m4a"):
+        r = call("video_extract_audio", input="inputs/clip1.mp4", format=fmt)
+        assert r["info"]["kind"] == "audio"
+
+
+def test_frames_scenes_split_export(call):
+    r = call("video_extract_frames", input="inputs/clip1.mp4", count=4, width=320)
+    assert len(r["outputs"]) == 4
+    r = call("video_extract_frames", input="inputs/clip1.mp4", times=[0.5, 1.5], format="jpg")
+    assert len(r["outputs"]) == 2
+    joined = call("video_concat", inputs=["inputs/clip1.mp4", "inputs/clip2.mp4"], output="for_scenes.mp4")
+    s = call("video_detect_scenes", input=joined["output"], threshold=0.3)
+    assert any(abs(sc["start"] - 4) < 0.2 for sc in s["scenes"]), s
+    r = call("video_split", input="inputs/clip1.mp4", times=[1.5, 3])
+    assert len(r["outputs"]) == 3
+    r = call("video_export", input="inputs/clip1.mp4", format="gif", width=320, fps=10, duration=1.5)
+    assert r["output"].endswith(".gif")
+    r = call("video_export", input="inputs/clip1.mp4", format="webm", width=320)
+    assert r["info"]["kind"] == "video"
+
+
+def test_slideshow_subtitles_stack_greenscreen(call):
+    r = call("video_from_images", images=["inputs/photo.jpg", "inputs/portrait.jpg", "inputs/product.png"],
+             duration=1.5, width=640, height=360, fps=24, transition="dissolve", transition_duration=0.5,
+             audio="inputs/music.wav")
+    i = r["info"]
+    assert (i["width"], i["height"]) == (640, 360) and abs(i["duration"] - 4.5) < 0.3 and i["has_audio"]
+    r = call("video_subtitles", input="inputs/clip1.mp4", srt="inputs/subs.srt", style={"size": 30, "color": "yellow"})
+    out_path(r)
+    r = call("video_subtitles", input="inputs/clip1.mp4", cues=[{"start": 0, "end": 2, "text": "Soft sub"}], burn=False)
+    out_path(r)
+    r = call("video_stack", inputs=["inputs/clip1.mp4", "inputs/clip2.mp4"], layout="horizontal", height=240)
+    assert r["info"]["height"] == 240
+    r = call("video_stack", inputs=["inputs/clip1.mp4", "inputs/clip2.mp4", "inputs/square_silent.mp4"], layout="grid", height=360)
+    out_path(r)
+    r = call("video_green_screen", foreground="inputs/greenscreen.mp4", background="inputs/photo.jpg")
+    assert abs(r["info"]["duration"] - 2) < 0.2
+
+
+def test_timeline(call):
+    tl = {
+        "width": 640, "height": 360, "fps": 24,
+        "clips": [
+            {"path": "inputs/clip1.mp4", "start": 0.5, "end": 3, "transition": "fade", "transition_duration": 0.5,
+             "operations": [{"op": "filter", "name": "warm"}]},
+            {"path": "inputs/photo.jpg", "duration": 2, "ken_burns": "zoom_in", "transition": "slideup", "transition_duration": 0.5},
+            {"path": "inputs/clip2.mp4", "speed": 2},
+        ],
+        "text": [{"text": "My Edit", "start": 0, "end": 2, "size": 40, "anchor": "center", "fade": 0.4}],
+        "overlays": [{"path": "inputs/logo.png", "anchor": "top_right", "width": 100, "opacity": 0.7}],
+        "audio": [{"path": "inputs/music.wav", "volume": 0.4, "fade_in": 0.5, "fade_out": 1}],
+        "fade_out": 0.5,
+        "color_grade": [{"op": "vignette", "strength": 0.4}],
+    }
+    r = call("timeline_render", timeline=tl)
+    i = r["info"]
+    # 2.5 + 2 + 1.5 = 6, minus two 0.5 s overlaps that the clips were extended for (images) / overlap (video)
+    assert (i["width"], i["height"]) == (640, 360) and 4.8 < i["duration"] < 6.6 and i["has_audio"]

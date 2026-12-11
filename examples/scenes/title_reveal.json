@@ -1,0 +1,15 @@
+{
+  "width": 1920, "height": 1080, "fps": 30, "duration": 4,
+  "background": {"gradient": ["#0b0b1a", "#2a1450"]},
+  "layers": [
+    {"type": "text", "text": "AI MEDIA TOOLKIT", "x": "50%", "y": "45%", "size": 140, "bold": true, "color": "white",
+     "in": {"preset": "slide_up", "duration": 0.6}, "out": {"preset": "fade", "duration": 0.4},
+     "animate": {"color": [{"t": 0.6, "v": "#ffffff"}, {"t": 2.0, "v": "#ff3d71", "ease": "ease_in_out"}]}},
+    {"type": "rect", "x": "50%", "y": "58%", "width": 520, "height": 8, "color": "#ff3d71",
+     "animate": {"scale_x": [{"t": 0.4, "v": 0}, {"t": 1.2, "v": 1, "ease": "expo_out"}]}},
+    {"type": "text", "text": "edits made by AI, for AI", "x": "50%", "y": "66%", "size": 48, "color": "#c9c9e0",
+     "animate": {"reveal": [{"t": 1.0, "v": 0}, {"t": 2.4, "v": 1, "ease": "linear"}]}},
+    {"type": "ellipse", "x": "10%", "y": "20%", "width": 220, "height": 220, "color": [0, 240, 255, 90], "blend_mode": "screen",
+     "animate": {"x": [{"t": 0, "v": "10%"}, {"t": 4, "v": "90%", "ease": "ease_in_out"}]}}
+  ]
+}
