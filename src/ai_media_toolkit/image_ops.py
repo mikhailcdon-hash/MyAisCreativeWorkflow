@@ -1073,6 +1073,8 @@ def apply_op(im: Image.Image, op: dict[str, Any], resolve: Callable[[str], Path]
         else:
             x, y = anchor_xy(p.anchor, ov.width, ov.height, im.width, im.height, p.margin)
         return composite_layer(im, ov, x, y, p.blend_mode, p.opacity)
+    if spec.needs_paths:
+        return spec.fn(im, p, resolve)
     return spec.fn(im, p)
 
 
@@ -1102,3 +1104,6 @@ def save_image(im: Image.Image, path: Path, quality: int = 92) -> Path:
     else:
         im.save(path, optimize=ext == ".png")
     return path
+
+
+from . import image_extra  # noqa: E402,F401  (registers more ops)

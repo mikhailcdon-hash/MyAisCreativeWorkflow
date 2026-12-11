@@ -228,7 +228,12 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         Each operation: {"op": name, ...params}. Ops: crop, resize, rotate, flip, pad, round_corners, adjust
         (exposure/contrast/saturation/temperature/...), levels, curves, auto_enhance, color_balance, filter
         (looks), lut (.cube), blur, sharpen, denoise, vignette, grain, pixelate, stylize, chroma_key, opacity,
-        text, shape, gradient, overlay (another image), remove_background, trim. See list_operations('image').
+        text, shape, gradient, overlay (another image), remove_background, trim, selective (edit inside a mask:
+        rect/ellipse/linear/radial/luminance/color/alpha/image), mask_to_alpha, hsl (per-colour mixer), split_tone,
+        gradient_map, channel_mixer, replace_color, color_match (to a reference photo), white_balance, dehaze,
+        perspective (straighten/keystone), lens (distortion, chromatic aberration), mirror, smart_crop, fit_blur,
+        redact, heal (remove spots/objects), glitch, drop_shadow, outline, watermark, border, threshold, bloom,
+        halftone. See list_operations('image').
         format: png | jpg | webp | tif (default keeps the input's format; png if transparency is added)."""
         src = res(input)
         im = I.load_image(src)
@@ -448,6 +453,76 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         I.save_image(side, out)
         return done("image_compare", {}, [pa, pb], [out], mean_abs_diff=round(float(np.abs(x - y).mean()), 3),
                     psnr_db=round(psnr, 2), same_size=ia.size == ib.size)
+
+    @mcp.tool()
+    def image_palette(input: str, count: int = 6, swatch: bool = True) -> dict[str, Any]:
+        """Extract the main colours of an image (hex, rgb, share of the picture), e.g. to build a matching
+        title card or brand palette. swatch=true also saves a colour-strip PNG."""
+        from . import image_extra as X
+
+        src = res(input)
+        cols = X.palette(I.load_image(src), max(1, min(16, count)))
+        if not swatch:
+            return {"ok": True, "colors": cols}
+        out = img_out(src.name, "palette", None, "png", ".png", [src])
+        I.save_image(X.palette_swatch(cols), out)
+        return done("image_palette", {"count": count}, [src], [out], colors=cols)
+
+    @mcp.tool()
+    def image_export_sizes(input: str, sizes: list[str], method: str = "smart_crop", format: str = "jpg",
+                           quality: int = 90) -> dict[str, Any]:
+        """Make social-media / web versions of one image in a single call. sizes: preset names
+        (instagram_square, instagram_portrait, instagram_story, tiktok, youtube_thumbnail, youtube_banner,
+        x_post, facebook_post, facebook_cover, linkedin_post, linkedin_banner, pinterest_pin, og_image,
+        desktop_wallpaper, phone_wallpaper) or 'WIDTHxHEIGHT'. method: smart_crop (keep the interesting
+        part), center_crop, or fit_blur (whole image on a blurred fill)."""
+        from . import image_extra as X
+
+        if method not in ("smart_crop", "center_crop", "fit_blur"):
+            raise MediaError("method must be smart_crop, center_crop or fit_blur")
+        src = res(input)
+        im = I.load_image(src)
+        outs = []
+        for name in sizes:
+            if name in X.SOCIAL_SIZES:
+                w, h = X.SOCIAL_SIZES[name]
+            else:
+                try:
+                    w, h = (int(v) for v in name.lower().split("x"))
+                except ValueError:
+                    raise MediaError(f"Unknown size {name!r}. Presets: {', '.join(X.SOCIAL_SIZES)} or 'WIDTHxHEIGHT'") from None
+            if method == "smart_crop":
+                o = X.smart_crop(im, X.SmartCrop(width=w, height=h))
+            elif method == "fit_blur":
+                o = X.fit_blur(im, X.FitBlur(width=w, height=h))
+            else:
+                o = I.ImageOps.fit(I.to_rgba(im), (w, h), Image.LANCZOS)
+            out = ws.output_path(None, stem=src.name, op=name if name in X.SOCIAL_SIZES else name.replace("x", "_"), ext="." + format.lower().lstrip("."), inputs=[src])
+            I.save_image(o, out, quality)
+            outs.append(out)
+        return done("image_export_sizes", {"sizes": sizes, "method": method}, [src], outs)
+
+    @mcp.tool()
+    def image_mask_preview(input: str, mask: Any, max_size: int = 900) -> Any:
+        """SEE a selection before using it in a 'selective' op: returns the image with the masked area
+        tinted red (one mask object or a list, same format as selective's mask)."""
+        from pydantic import TypeAdapter, ValidationError
+
+        from . import image_extra as X
+
+        src = res(input)
+        im = I.to_rgba(I.load_image(src))
+        try:
+            m = TypeAdapter(X.Union[X.Mask, list[X.Mask]]).validate_python(mask)
+        except ValidationError as e:
+            raise MediaError(f"Bad mask: {e.errors(include_url=False)}") from None
+        arr = X.combine_masks(im, m, res)
+        red = Image.new("RGBA", im.size, (255, 40, 40, 255))
+        shown = X.blend_with_mask(im, red, arr, 0.55).convert("RGB")
+        shown.thumbnail((max_size, max_size))
+        buf = io.BytesIO()
+        shown.save(buf, "JPEG", quality=85)
+        return MCPImage(data=buf.getvalue(), format="jpeg")
 
     # ================================================================ video
 
