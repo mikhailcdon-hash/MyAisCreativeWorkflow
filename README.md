@@ -84,8 +84,8 @@ sudo apt install ffmpeg
 Then install the toolkit from this repo:
 
 ```bash
-git clone https://github.com/mikhailcdon-hash/ai-media-toolkit.git
-cd ai-media-toolkit
+git clone https://github.com/mikhailcdon-hash/MyAisCreativeWorkflow.git
+cd MyAisCreativeWorkflow
 pipx install .            # or: uv tool install .   or: pip install .
 ```
 
