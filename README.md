@@ -159,6 +159,11 @@ photos are saved as JPG. HDR video (iPhone HLG, HDR10) is converted once to a no
 project's `cache/` folder and edited from there, so results don't come out grey; set `AI_MEDIA_KEEP_HDR=1` to
 skip that.
 
+Camera RAW photos (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2 and more) are developed with the camera's white
+balance, through macOS's built-in converter on a Mac, or `pip install rawpy` elsewhere (FFmpeg can also open
+DNG). The developed copy is cached, every photo edit works on it, and edits are saved as JPG unless you ask
+for TIFF or PNG. The RAW file itself is never changed.
+
 Long jobs (a 10-minute reframe, a big export) send a short "still working" progress note every 5 seconds
 to clients that ask for progress, so they aren't mistaken for a hang. Each call runs on its own worker
 thread with its own temp folder, so several calls can run at once.

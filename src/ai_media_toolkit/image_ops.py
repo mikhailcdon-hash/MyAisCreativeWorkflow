@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .core import HEIF_EXTS, MediaError, explain_params, kind_of, load_font, open_image, parse_color
+from .core import HEIF_EXTS, RAW_EXTS, MediaError, explain_params, kind_of, load_font, open_image, parse_color
 
 Color = Any  # "#rrggbb", "#rrggbbaa", "red", [r,g,b] or [r,g,b,a]
 
@@ -1118,6 +1118,8 @@ def save_image(im: Image.Image, path: Path, quality: int = 92) -> Path:
     ext = path.suffix.lower()
     if ext in HEIF_EXTS:
         raise MediaError("Saving as HEIC isn't supported; use jpg, png or webp.")
+    if ext in RAW_EXTS:
+        raise MediaError("Camera RAW files are read-only; save the developed photo as jpg, tif, png or webp.")
     if ext in (".jpg", ".jpeg"):
         im = to_rgba(im)
         bg = Image.new("RGB", im.size, (255, 255, 255))

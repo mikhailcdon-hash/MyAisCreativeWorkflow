@@ -215,7 +215,7 @@ def scope_numbers(im: Image.Image) -> dict[str, Any]:
     if out["contrast"] < 35:
         hints.append("flat/low contrast (log footage or haze?)")
     if cast != "none" and cast_strength > 0.03:
-        hints.append(f"{cast} colour cast: try white_balance auto or color_balance")
+        hints.append(f"{cast} colour cast: try the white_balance op (method gray_world) or color_balance")
     if out["saturation"]["very_saturated_percent"] > 5:
         hints.append("some colours are very saturated (may break broadcast limits)")
     if "skin_tones" in out and abs(out["skin_tones"]["off_skin_line_degrees"]) > 12:

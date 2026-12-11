@@ -185,3 +185,45 @@ def test_heic_photos(call, tmp_path, monkeypatch):
     assert (info["width"], info["height"]) == (40, 30)
     r = call("image_edit", input=str(heic), operations=[{"op": "adjust", "brightness": 0.1}])
     assert r["output"].endswith(".jpg") and r["info"]["width"] == 40
+
+
+def test_camera_raw_photos(call, ws, tmp_path, monkeypatch):
+    """Camera RAW: developed through whatever decoder is present (a dcraw stand-in here), cached, read-only,
+    and edits come out as JPG, including in batches; with no decoder the message says what to do."""
+    import shutil
+    import stat
+    import sys as _sys
+
+    from PIL import Image as _Image
+
+    from ai_media_toolkit import core
+
+    inputs = ws.project_dir / "inputs"
+    raw = inputs / "DSC_0042.NEF"
+    raw.write_bytes(b"pretend raw sensor data")
+    monkeypatch.setitem(_sys.modules, "rawpy", None)  # behave as if rawpy isn't installed
+    monkeypatch.setattr(core.sys, "platform", "linux")
+    real_which = shutil.which
+    monkeypatch.setattr(core.shutil, "which", lambda n: None if n in ("dcraw", "dcraw_emu", "sips") else real_which(n))
+    with pytest.raises(Exception) as e:
+        call("image_edit", input="inputs/DSC_0042.NEF", operations=[{"op": "adjust", "exposure": 0.3}])
+    assert "camera RAW" in str(e.value) and "rawpy" in str(e.value)
+
+    # A stand-in for dcraw: prints a developed TIFF to stdout, as `dcraw -w -T -c` does.
+    dev = tmp_path / "developed.tif"
+    _Image.new("RGB", (60, 40), (90, 140, 200)).save(dev)
+    fake = tmp_path / "dcraw"
+    fake.write_text(f"#!/bin/sh\ncat {dev}\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(core.shutil, "which", lambda n: str(fake) if n == "dcraw" else (None if n in ("dcraw_emu", "sips") else real_which(n)))
+    info = call("media_probe", path="inputs/DSC_0042.NEF")
+    assert (info["width"], info["height"]) == (60, 40)
+    r = call("image_edit", input="inputs/DSC_0042.NEF", operations=[{"op": "white_balance", "method": "gray_world"}])
+    assert r["output"].endswith(".jpg")
+    fake.unlink()  # the developed copy is cached, so later calls don't need the decoder again
+    r = call("image_batch", inputs=["inputs/*.NEF"], operations=[{"op": "resize", "width": 30}], output_folder="raws")
+    assert (r.get("outputs") or [r.get("output")])[0].endswith(".jpg"), r
+    with pytest.raises(Exception) as e:
+        call("image_edit", input="inputs/DSC_0042.NEF", operations=[], output="back.nef")
+    assert "read-only" in str(e.value)
+    raw.unlink()

@@ -24,7 +24,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 HEIF_EXTS = {".heic", ".heif"}  # iPhone photos
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"} | HEIF_EXTS
+RAW_EXTS = {".dng", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".raf", ".orf", ".rw2", ".pef", ".srw",
+            ".x3f", ".3fr", ".iiq", ".erf", ".kdc", ".mos", ".mrw", ".rwl"}  # camera RAW photos
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"} | HEIF_EXTS | RAW_EXTS
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
 
@@ -409,8 +411,88 @@ def open_image(path: Path) -> Any:
                 with Image.open(out) as im:
                     im.load()
                     return im.copy()
+    if path.suffix.lower() in RAW_EXTS:
+        return open_raw(path)
     im = Image.open(path)
     im.load()
+    return im
+
+
+def _raw_cache_file(path: Path) -> Path:
+    import hashlib
+
+    st = path.stat()
+    key = hashlib.sha1(f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:20]
+    folder = Path(tempfile.gettempdir()) / "ai-media-toolkit-raw"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{key}.tif"
+
+
+def open_raw(path: Path) -> Any:
+    """Develop a camera RAW photo (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, ...) into an RGB picture, with the
+    camera's white balance. Uses rawpy (LibRaw) when installed, else macOS's built-in converter, else the
+    dcraw / dcraw_emu command, else FFmpeg for DNG. The result is cached so later edits start instantly."""
+    from PIL import Image
+
+    cached = _raw_cache_file(path)
+    if cached.exists():
+        with Image.open(cached) as im:
+            im.load()
+            return im.copy()
+    im = None
+    errors: list[str] = []
+    try:
+        import rawpy  # type: ignore
+
+        with rawpy.imread(str(path)) as raw:
+            rgb = raw.postprocess(use_camera_wb=True, output_bps=8, no_auto_bright=False)
+        im = Image.fromarray(rgb, "RGB")
+    except ImportError:
+        pass
+    except Exception as e:  # noqa: BLE001 - try the other decoders
+        errors.append(f"rawpy: {e}")
+    if im is None:
+        with tempfile.TemporaryDirectory(prefix="aimt-raw-") as tmp:
+            out = Path(tmp) / "developed.tif"
+            attempts: list[list[str]] = []
+            sips = shutil.which("sips") if sys.platform == "darwin" else None
+            if sips:
+                attempts.append([sips, "-s", "format", "tiff", str(path), "--out", str(out)])
+            for name in ("dcraw_emu", "dcraw"):
+                exe = shutil.which(name)
+                if exe:
+                    attempts.append([exe, "-w", "-T", "-c", str(path)])
+            if path.suffix.lower() == ".dng" and find_tools().ffmpeg:
+                attempts.append([find_tools().ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(path),
+                                 "-frames:v", "1", "-pix_fmt", "rgb24", str(out)])
+            for cmd in attempts:
+                out.unlink(missing_ok=True)
+                to_stdout = "-c" in cmd and "dcraw" in Path(cmd[0]).name
+                try:
+                    res = subprocess.run(cmd, capture_output=True, timeout=300)
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    errors.append(f"{Path(cmd[0]).name}: {e}")
+                    continue
+                if to_stdout and res.returncode == 0 and res.stdout:
+                    out.write_bytes(res.stdout)
+                if res.returncode == 0 and out.exists() and out.stat().st_size > 0:
+                    try:
+                        with Image.open(out) as dev:
+                            dev.load()
+                            im = dev.convert("RGB")
+                        break
+                    except OSError as e:
+                        errors.append(f"{Path(cmd[0]).name}: {e}")
+                else:
+                    errors.append(f"{Path(cmd[0]).name}: {(res.stderr or b'').decode('utf-8', 'replace').strip()[-160:]}")
+    if im is None:
+        detail = f" ({'; '.join(errors)})" if errors else ""
+        raise MediaError(f"{path.name} is a camera RAW photo, and nothing here can develop it{detail}. On a Mac this "
+                         f"works out of the box; elsewhere run: pip install rawpy (or export a JPG/TIFF from the camera app).")
+    try:
+        im.save(cached, compression=None)
+    except OSError:
+        pass
     return im
 
 

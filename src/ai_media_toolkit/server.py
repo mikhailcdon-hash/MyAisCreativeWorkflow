@@ -21,7 +21,7 @@ from . import motion as M
 from . import motion_extra as MX
 from . import timeline as T
 from . import video_ops as V
-from .core import (IMAGE_EXTS, MediaError, Workspace, ffmpeg_has_filter, find_font, find_tools, kind_of, load_font,
+from .core import (IMAGE_EXTS, RAW_EXTS, MediaError, Workspace, ffmpeg_has_filter, find_font, find_tools, kind_of, load_font,
                    probe, summary)
 
 try:  # mcp >= 2
@@ -338,7 +338,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         for op in operations:
             im = I.apply_op(im, op, res)
         default_ext = src.suffix.lower() if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff") else ".png"
-        if src.suffix.lower() in (".heic", ".heif"):
+        if src.suffix.lower() in (".heic", ".heif") or src.suffix.lower() in RAW_EXTS:
             default_ext = ".jpg"
         if im.mode == "RGBA" and default_ext in (".jpg", ".jpeg") and im.getchannel("A").getextrema()[0] < 255:
             default_ext = ".png"
@@ -369,6 +369,8 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                 for op in operations:
                     im = I.apply_op(im, op, res)
                 ext = "." + format.lstrip(".").replace("jpeg", "jpg") if format else (f.suffix.lower() or ".png")
+                if ext in (".heic", ".heif") or ext in RAW_EXTS:
+                    ext = ".jpg"  # phone and camera RAW photos can't be written back in their own format
                 o = ws.output_path(str(folder / (f.stem + ext)), stem=f.name, op="batch", ext=ext, inputs=[f])
                 I.save_image(im, o, quality)
                 outs.append(o)
