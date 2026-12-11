@@ -40,6 +40,11 @@ def keep_only(src: Path, out: Path, keep: list[tuple[float, float]], crf: int = 
     """Render only the given [start, end] spans of a video, joined together (frame-accurate)."""
     info = probe(src)
     expr = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in keep)
+    if not info.get("width"):  # sound only
+        if not info.get("has_audio"):
+            raise MediaError(f"{src.name} has no video or audio to cut.")
+        run_ffmpeg(["-i", str(src), "-af", f"aselect='{expr}',asetpts=N/SR/TB", "-vn", str(out)])
+        return out
     vf = f"select='{expr}',setpts=N/FRAME_RATE/TB"
     args = ["-i", str(src), "-vf", vf]
     has_audio = bool(info.get("has_audio"))

@@ -145,3 +145,74 @@ def speak(text: str, out: Path, tmp, *, voice: Optional[str] = None, rate: float
         raise MediaError(f"Text-to-speech failed: {(r.stderr or r.stdout or '').strip()[-300:]}{hint}")
     run_ffmpeg(["-i", str(raw), "-af", "aformat=sample_rates=48000:channel_layouts=mono"] + A.audio_codec_args(out) + [str(out)])
     return out
+
+
+# ------------------------------------------------------------------ edit by text (Descript-style)
+
+FILLERS = {"um", "umm", "ummm", "uh", "uhh", "uhm", "er", "erm", "ah", "ahh", "hmm", "hm", "mm", "mhm", "eh"}
+
+
+def _norm_word(w: str) -> str:
+    return "".join(ch for ch in w.lower() if ch.isalnum() or ch == "'")
+
+
+def plan_text_cuts(words: list[dict[str, Any]], *, fillers: Optional[list[str]] = None, remove_fillers: bool = True,
+                   phrases: Optional[list[str]] = None, remove_repeats: bool = False, padding: float = 0.04,
+                   duration: Optional[float] = None) -> dict[str, Any]:
+    """Decide which time spans to cut so that the chosen words disappear. A removed word takes the pause
+    around it with it (the cut runs from the end of the word before to the start of the word after), so the
+    edit sounds like the person never said it."""
+    if not words:
+        raise MediaError("The transcript has no words with timings.")
+    norm = [_norm_word(w["word"]) for w in words]
+    drop = [False] * len(words)
+    reasons: dict[str, int] = {}
+    filler_set = {_norm_word(f) for f in fillers} if fillers else FILLERS
+    if remove_fillers:
+        for i, n in enumerate(norm):
+            if n in filler_set:
+                drop[i] = True
+                reasons[n] = reasons.get(n, 0) + 1
+    for ph in phrases or []:
+        target = [_norm_word(t) for t in str(ph).split() if _norm_word(t)]
+        if not target:
+            continue
+        found = 0
+        for i in range(len(norm) - len(target) + 1):
+            if norm[i:i + len(target)] == target:
+                for j in range(i, i + len(target)):
+                    drop[j] = True
+                found += 1
+        if not found:
+            raise MediaError(f"Couldn't find the words {ph!r} in the transcript.")
+        reasons[str(ph)] = found
+    if remove_repeats:  # "I I think" / "the the": keep the last one
+        for i in range(len(norm) - 1):
+            if norm[i] and norm[i] == norm[i + 1] and not drop[i + 1]:
+                drop[i] = True
+                reasons["repeated words"] = reasons.get("repeated words", 0) + 1
+    if not any(drop):
+        return {"remove": [], "removed": reasons, "text": " ".join(w["word"] for w in words), "count": 0}
+    end_all = duration if duration else float(words[-1]["end"]) + 1.0
+    spans: list[list[float]] = []
+    i = 0
+    while i < len(words):
+        if not drop[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(words) and drop[j + 1]:
+            j += 1
+        a = float(words[i - 1]["end"]) + padding if i > 0 else max(0.0, float(words[i]["start"]) - 0.1)
+        b = float(words[j + 1]["start"]) - padding if j + 1 < len(words) else min(end_all, float(words[j]["end"]) + 0.1)
+        if i > 0 and j + 1 < len(words):
+            # keep a natural breath: don't glue the neighbours closer than 0.12 s
+            gap_keep = 0.12
+            if b - a > gap_keep:
+                a += gap_keep / 2
+                b -= gap_keep / 2
+        if b - a > 0.03:
+            spans.append([round(a, 3), round(b, 3)])
+        i = j + 1
+    kept = [w["word"] for w, d in zip(words, drop) if not d]
+    return {"remove": spans, "removed": reasons, "text": " ".join(kept), "count": sum(drop)}

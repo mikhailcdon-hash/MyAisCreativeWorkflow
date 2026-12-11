@@ -876,6 +876,43 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                 "srt": str(srt), "words_json": str(js), "word_count": len(r["words"])}
 
     @mcp.tool()
+    def edit_by_transcript(input: str, remove_fillers: bool = True, remove_phrases: Optional[list[str]] = None,
+                           remove_repeats: bool = False, fillers: Optional[list[str]] = None,
+                           transcript: Optional[str] = None, model: str = "small", language: Optional[str] = None,
+                           preview_only: bool = False, output: Optional[str] = None,
+                           quality: int = 18) -> dict[str, Any]:
+        """Edit a video or recording by editing its words (like Descript): cut filler words (um, uh, er, hmm...),
+        any phrases you list (every place they are said, e.g. ["you know", "sort of"]) and stutters
+        (remove_repeats: "I I think" -> "I think"). Each cut takes the pause around the word with it.
+        transcript = the words .json from audio_transcribe, to skip transcribing again. preview_only=true just
+        returns what would be cut and the new text. fillers replaces the default filler list."""
+        import json as _json
+
+        from . import speech as S
+        from . import video_smart as VS
+
+        src = res(input)
+        if transcript:
+            data = _json.loads(res(transcript).read_text(encoding="utf-8"))
+        else:
+            data = S.transcribe(src, model=model, language=language)
+        dur = float(probe(src).get("duration") or 0)
+        plan = S.plan_text_cuts(data.get("words") or [], fillers=fillers, remove_fillers=remove_fillers,
+                                phrases=remove_phrases, remove_repeats=remove_repeats, duration=dur)
+        info = {"words_removed": plan["count"], "removed": plan["removed"], "cuts": plan["remove"][:200],
+                "seconds_removed": round(sum(b - a for a, b in plan["remove"]), 2), "new_text": plan["text"][:20000]}
+        if preview_only:
+            return {"ok": True, **info}
+        if not plan["remove"]:
+            raise MediaError("Nothing to cut: none of those words are in the recording.")
+        keep = VS.keep_segments_from_removals(dur, plan["remove"])
+        ext = src.suffix if kind_of(src) == "audio" else ".mp4"
+        out = ws.output_path(output, stem=src.name, op="text_edit", ext=ext, inputs=[src])
+        VS.keep_only(src, out, keep, crf=quality)
+        return done("edit_by_transcript", {"remove_fillers": remove_fillers, "remove_phrases": remove_phrases,
+                                           "remove_repeats": remove_repeats}, [src], [out], **info)
+
+    @mcp.tool()
     def video_auto_captions(input: str, style: str = "pop", model: str = "small", language: Optional[str] = None,
                             words_per_line: int = 3, highlight: Any = "#ffd93d", size: int = 86, y: Any = "78%",
                             font: Optional[str] = None, uppercase: bool = True,
@@ -1253,7 +1290,9 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
     @mcp.prompt()
     def talking_head_cleanup(video: str, vertical: bool = True) -> str:
         """Clean up a talking-head / tutorial video: cut pauses, polish voice, captions, optional vertical."""
-        return (f"Edit {video} with the ai-media-toolkit tools. 1) video_jump_cut to remove pauses. 2) Preview it with "
+        return (f"Edit {video} with the ai-media-toolkit tools. 1) video_jump_cut to remove pauses, then "
+                "edit_by_transcript to cut filler words like um and uh (skip if transcription isn't installed). "
+                "2) Preview it with "
                 "media_preview. 3) video_extract_audio, audio_edit with voice_enhance, then video_add_audio "
                 "(mode replace) to put the polished voice back. "
                 + ("4) video_auto_reframe aspect 9:16 width 1080, so the crop follows the speaker. " if vertical else "")

@@ -77,3 +77,51 @@ def test_speak_without_voice_is_clear(monkeypatch, call):
     monkeypatch.setattr(S, "tts_engine", lambda: None)
     with pytest.raises(Exception, match="No text-to-speech voice"):
         call("audio_speak", text="hi")
+
+
+FILLER_WORDS = [("So", 0.2, 0.5), ("um,", 0.7, 1.0), ("I", 1.2, 1.3), ("I", 1.4, 1.5), ("think", 1.5, 1.9),
+                ("you", 2.1, 2.3), ("know", 2.3, 2.5), ("it", 2.7, 2.9), ("works.", 2.9, 3.4)]
+
+
+@pytest.fixture
+def fake_whisper_fillers(monkeypatch):
+    class Model(FakeModel):
+        def transcribe(self, path, **kw):
+            seg = NS(start=0.2, end=3.4, text=" " + " ".join(w for w, _, _ in FILLER_WORDS),
+                     words=[NS(word=" " + w, start=a, end=b) for w, a, b in FILLER_WORDS])
+            return iter([seg]), NS(language="en", duration=4.0)
+
+    mod = types.ModuleType("faster_whisper")
+    mod.WhisperModel = Model
+    monkeypatch.setitem(sys.modules, "faster_whisper", mod)
+    S._MODEL_CACHE.clear()
+    yield
+    S._MODEL_CACHE.clear()
+
+
+def test_edit_by_transcript(fake_whisper_fillers, call):
+    p = call("edit_by_transcript", input="inputs/clip1.mp4", remove_phrases=["you know"], remove_repeats=True,
+             preview_only=True, model="tiny")
+    assert p["new_text"] == "So I think it works." and p["words_removed"] == 4
+    assert p["removed"] == {"um": 1, "you know": 1, "repeated words": 1}
+    r = call("edit_by_transcript", input="inputs/clip1.mp4", remove_phrases=["you know"], remove_repeats=True,
+             model="tiny")
+    assert abs(r["info"]["duration"] - (4 - r["seconds_removed"])) < 0.15 and r["info"]["has_audio"]
+    assert 0.8 < r["seconds_removed"] < 1.4
+    with pytest.raises(Exception, match="Couldn't find the words"):
+        call("edit_by_transcript", input="inputs/clip1.mp4", remove_phrases=["banana bread"], model="tiny")
+
+
+def test_edit_by_transcript_from_saved_words_on_audio(call, ws):
+    import json
+
+    words = [{"word": w, "start": a, "end": b} for w, a, b in FILLER_WORDS if b < 1.9]
+    js = ws.project_dir / "inputs" / "voice_words.json"
+    js.write_text(json.dumps({"words": words}))
+    long_voice = ws.project_dir / "inputs" / "voice4.wav"
+    from conftest import ff
+
+    ff("-f", "lavfi", "-i", "sine=frequency=330:duration=4", str(long_voice))
+    r = call("edit_by_transcript", input="inputs/voice4.wav", transcript="inputs/voice_words.json")
+    assert r["output"].endswith(".wav") and r["removed"] == {"um": 1}
+    assert abs(r["info"]["duration"] - (4 - r["seconds_removed"])) < 0.1
