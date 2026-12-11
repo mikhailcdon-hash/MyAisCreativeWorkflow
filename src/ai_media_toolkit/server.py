@@ -987,6 +987,38 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         V.green_screen(fg, bg, out, color=color, similarity=similarity, blend=blend)
         return done("video_green_screen", {"color": color, "similarity": similarity}, [fg, bg], [out])
 
+    @mcp.tool()
+    def video_cutout(input: str, mask: Any = None, box: Optional[list[float]] = None, background: Any = "transparent",
+                     start: float = 0, end: Optional[float] = None, smooth: float = 0.5, spill: float = 0.0,
+                     save_matte: bool = False, output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
+        """Rotoscope: cut a subject out of every frame of a video, no green screen needed.
+        mask: what to keep, same format as image masks (default {"kind": "subject"}; also sky, color,
+        luminance, shapes, or a list; add "invert": true to keep the background instead).
+        box: [x, y, width, height] around the subject on the first frame; it's tracked through the shot so the
+        automatic selection stays on that subject (strongly recommended for busy shots; use video_track or
+        media_preview to find it). background: "transparent" (default; output .mov ProRes 4444 or .webm VP9 with
+        alpha), a colour like "#000000", "blur" or "blur:40" (blurred original, like a portrait-mode video), or a
+        picture or video path. smooth 0-0.95 steadies flickering edges. spill 0-1 removes colour fringes.
+        save_matte also writes the black-and-white matte video, for track mattes in motion_render."""
+        from . import roto as RO
+
+        src = res(input)
+        transparent = background in (None, "transparent", "none")
+        ext = ".mov" if transparent else ".mp4"
+        if output and transparent and Path(output).suffix.lower() == ".webm":
+            ext = ".webm"
+        out = ws.output_path(output, stem=src.name, op="cutout", ext=ext, inputs=[src])
+        matte = ws.output_path(None, stem=src.name, op="matte", ext=".mp4", inputs=[src]) if save_matte else None
+        stats = RO.cutout(src, out, mask=mask, box=box, background=background, start=start, end=end, smooth=smooth,
+                          spill=spill, matte_out=matte, resolve=res, crf=quality)
+        outs = [out] + ([matte] if matte else [])
+        r = done("video_cutout", {"mask": mask, "box": box, "background": background, "smooth": smooth}, [src], outs)
+        r["cutout"] = stats
+        if stats["empty_frames"]:
+            r["note"] = (f"{stats['empty_frames']} frames came out empty. Give box around the subject, or try "
+                         "another mask (color or luminance keys work well on plain backdrops).")
+        return r
+
     def expand(patterns: list[str]) -> list[Path]:
         paths: list[Path] = []
         for pat in patterns:
