@@ -71,6 +71,9 @@ EASINGS: dict[str, Callable[[float], float]] = {
 ANIMATABLE = {"x", "y", "scale", "scale_x", "scale_y", "rotation", "opacity", "blur", "reveal", "color", "width",
               "height", "radius", "size", "stroke_width"}
 
+EXTRA_LAYERS: dict[str, Callable[..., Any]] = {}   # filled by motion_extra
+EXTRA_TEMPLATES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
 IN_PRESETS = ["fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop", "zoom", "zoom_out", "blur_in",
               "typewriter", "spin", "drop", "wipe"]
 
@@ -299,7 +302,10 @@ def _layer_sprite(layer: dict[str, Any], st: dict[str, Any], resolve, readers: d
             h = int(st.get("height") or w * 9 / 16)
             readers[idx] = VideoReader(src, w, h, float(st.get("_fps", 30)), loop=bool(st.get("loop", True)))
         return readers[idx].next()
-    raise MediaError(f"Unknown layer type {typ!r}. Use text, rect, ellipse, line, image or video.")
+    if typ in EXTRA_LAYERS:
+        return EXTRA_LAYERS[typ](layer, st, resolve)
+    raise MediaError(f"Unknown layer type {typ!r}. Use text, rect, ellipse, line, image, video, "
+                     f"{', '.join(EXTRA_LAYERS)}.")
 
 
 @lru_cache(maxsize=32)
@@ -383,13 +389,19 @@ class Renderer:
             if st is None:
                 continue
             st["_fps"] = self.fps
+            st["_W"], st["_H"] = self.W, self.H
             sprite = _layer_sprite(layer, st, self.resolve, self.readers, k)
             if sprite is None or st["opacity"] <= 0.001:
                 continue
             sprite = _transform(sprite, st)
-            ax, ay = ANCHOR_POINTS.get(str(layer.get("anchor_point", "center")), (0.5, 0.5))
+            ax, ay = ANCHOR_POINTS.get(str(st.get("anchor_point", "center")), (0.5, 0.5))
             x = int(round(st["x"] - sprite.width * ax))
             y = int(round(st["y"] - sprite.height * ay))
+            if layer.get("drop_shadow") or layer.get("glow"):
+                from .motion_extra import apply_effects
+
+                sprite, pad = apply_effects(sprite, layer)
+                x, y = x - pad, y - pad
             canvas = I.composite_layer(canvas, sprite, x, y, layer.get("blend_mode", "normal"), 1.0)
         return canvas
 
@@ -476,6 +488,8 @@ STYLES = {
 
 def template(name: str, p: dict[str, Any]) -> dict[str, Any]:
     """Return a ready-to-render scene dict for a named template (the AI can edit it before rendering)."""
+    if name in EXTRA_TEMPLATES:
+        return EXTRA_TEMPLATES[name](p)
     W, H = int(p.get("width", 1920)), int(p.get("height", 1080))
     style = STYLES.get(p.get("style", "dark"), STYLES["dark"])
     accent = p.get("accent", style["accent"])
@@ -583,3 +597,5 @@ def template(name: str, p: dict[str, Any]) -> dict[str, Any]:
 
 
 TEMPLATES = ["title_card", "lower_third", "kinetic_text", "typewriter", "countdown", "logo_reveal", "quote", "end_card"]
+
+from . import motion_extra  # noqa: E402,F401  (registers extra layer types and templates)

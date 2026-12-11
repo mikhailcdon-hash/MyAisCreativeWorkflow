@@ -17,6 +17,7 @@ from . import __version__
 from . import audio_ops as A
 from . import image_ops as I
 from . import motion as M
+from . import motion_extra as MX
 from . import timeline as T
 from . import video_ops as V
 from .core import (IMAGE_EXTS, MediaError, Workspace, ffmpeg_has_filter, find_font, find_tools, kind_of, load_font,
@@ -200,8 +201,9 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         if category in ("motion", "all") and not op:
             out["motion"] = {"templates": M.TEMPLATES, "styles": list(M.STYLES), "in_out_presets": M.IN_PRESETS,
                              "easings": list(M.EASINGS), "animatable": sorted(M.ANIMATABLE),
-                             "layer_types": ["text", "rect", "ellipse", "line", "image", "video"],
-                             "scene_format": (M.__doc__ or "").strip()}
+                             "layer_types": ["text", "rect", "ellipse", "line", "image", "video", *M.EXTRA_LAYERS],
+                             "scene_format": (M.__doc__ or "").strip(),
+                             "extra_layers_and_effects": (MX.__doc__ or "").strip()}
         return out
 
     @mcp.tool()
@@ -926,10 +928,13 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
     def motion_render(scene: dict[str, Any], output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
         """Render a keyframed motion-graphics scene (After Effects-style) to video. Scene JSON:
         {width, height, fps, duration, background (colour | {gradient:[..]} | {image} | {video}), transparent,
-        layers:[{type: text|rect|ellipse|line|image|video, start, end, x, y (px or '50%'), anchor_point,
+        layers:[{type: text|rect|ellipse|line|image|video|counter|polygon|ring|arrow|path|particles, start, end, x, y (px or '50%'), anchor_point,
         text/size/color/font/bold/stroke..., width/height/radius, scale, rotation, opacity, blur,
-        in:{preset, duration}, out:{preset, duration}, animate:{prop:[{t, v, ease}]}, blend_mode}], audio}.
-        See list_operations('motion') for presets/easings. Output .mp4, .mov/.webm (transparent) or .gif."""
+        in:{preset, duration}, out:{preset, duration}, animate:{prop:[{t, v, ease}]}, blend_mode,
+        drop_shadow:{color, offset, blur}, glow:{color, radius, strength}}], audio}.
+        counter = animated number; polygon = shapes/stars; ring = progress ring; arrow/path = lines that draw on
+        (animate progress 0-1); particles = confetti/snow/sparkles/bubbles/embers/rain/hearts.
+        See list_operations('motion') for every option, presets and easings. Output .mp4, .mov/.webm (transparent) or .gif."""
         out = ws.output_path(output, stem="motion", op="render", ext=".mp4")
         M.render(scene, out, res, ws.tmp_file, crf=quality)
         return done("motion_render", {"scene": scene}, [], [out])
@@ -949,10 +954,16 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                         output: Optional[str] = None) -> dict[str, Any]:
         """Ready-made animations: title_card {title, subtitle}, lower_third {name, role, transparent},
         kinetic_text {text | words}, typewriter {text}, countdown {from}, logo_reveal {logo, tagline},
-        quote {text, author}, end_card {title, button}. Common params: width, height, duration, style
-        (dark, light, neon, cinematic, sakura), accent, font. Returns the scene JSON (edit it and call
-        motion_render for custom versions) and, if render=true, the rendered video."""
-        scene = M.template(name, params or {})
+        quote {text, author}, end_card {title, button}, stat_counter {value, label, prefix, suffix | stats: [...]},
+        subscribe {button, title}, progress {value 0-100, kind ring|bar, label}, callout {text, target_x, target_y,
+        label_x, label_y}, glitch_title {title, subtitle}, celebration {title, subtitle} (confetti),
+        news_ticker {items, label}, word_captions {text, words_per_second | srt} (TikTok-style, spoken word
+        highlighted), shape_burst {title | logo}. Common params: width, height, duration, style
+        (dark, light, neon, cinematic, sakura), accent, font, video (play over a video background).
+        callout, news_ticker and word_captions render transparent (.mov) unless given a video/background, ready
+        to place over footage with video_overlay. Returns the scene JSON (edit it and call motion_render for
+        custom versions) and, if render=true, the rendered video."""
+        scene = M.template(name, {**(params or {}), "_resolve": res})
         result: dict[str, Any] = {"scene": scene}
         if render:
             ext = ".mov" if scene.get("transparent") else ".mp4"
