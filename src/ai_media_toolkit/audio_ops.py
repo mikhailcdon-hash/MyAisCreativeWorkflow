@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 from pydantic import ValidationError
 
@@ -113,6 +113,9 @@ AUDIO_OPS: dict[str, type[I.Op]] = {
 }
 
 
+EXTRA_HANDLERS: dict[type, Callable[..., list[str]]] = {}  # filled by audio_extra
+
+
 def audio_filters(ops: list[dict[str, Any]], duration: float, sample_rate: int) -> list[str]:
     fs: list[str] = []
     for op in ops:
@@ -125,6 +128,12 @@ def audio_filters(ops: list[dict[str, Any]], duration: float, sample_rate: int) 
             p = model(**{k: v for k, v in op.items() if k != "op"})
         except ValidationError as e:
             raise MediaError(f"Bad params for audio op '{op['op']}': {e.errors(include_url=False)}") from None
+        handler = EXTRA_HANDLERS.get(type(p))
+        if handler:
+            fs += handler(p, duration, sample_rate)
+            if isinstance(p, _speed_model()):
+                duration /= p.factor
+            continue
         if isinstance(p, Volume):
             fs.append(f"volume={p.db}dB" if p.db is not None else f"volume={p.factor if p.factor is not None else 1}")
         elif isinstance(p, Normalize):
@@ -346,3 +355,11 @@ def beats(src: Path, sensitivity: float = 1.5) -> list[float]:
 
 def db_to_factor(db: float) -> float:
     return math.pow(10, db / 20)
+
+
+def _speed_model():
+    from .audio_extra import Speed
+    return Speed
+
+
+from . import audio_extra  # noqa: E402,F401  (registers more ops)

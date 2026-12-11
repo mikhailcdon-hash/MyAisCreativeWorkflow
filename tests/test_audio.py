@@ -8,6 +8,10 @@ AOPS = {
     "tempo": {"factor": 1.5}, "pitch": {"semitones": 3}, "eq": {"bass": 4, "treble": -2, "highpass": 80},
     "denoise": {"strength": 10}, "echo": {"preset": "hall"}, "compress": {}, "trim_silence": {},
     "reverse": {}, "channels": {"layout": "mono"}, "sample_rate": {"rate": 22050}, "lofi": {"style": "telephone"},
+    "reverb": {"preset": "hall"}, "chorus": {}, "flanger": {}, "phaser": {}, "tremolo": {}, "vibrato": {},
+    "distortion": {"style": "bitcrush"}, "gate": {}, "limiter": {}, "deesser": {}, "stereo_widen": {},
+    "pan": {"position": -0.5}, "autopan": {}, "voice_enhance": {}, "character": {"style": "robot"},
+    "speed": {"factor": 1.25}, "repair": {"dehum": True}, "remove_vocals": {}, "leveler": {},
 }
 
 

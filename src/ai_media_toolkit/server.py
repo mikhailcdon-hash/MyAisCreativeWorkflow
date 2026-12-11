@@ -787,12 +787,86 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                    end: Optional[float] = None, output: Optional[str] = None, format: Optional[str] = None) -> dict[str, Any]:
         """Edit audio (or a video's soundtrack) with a pipeline: volume, normalize (LUFS), fade, tempo,
         pitch (semitones), eq (bass/mid/treble/highpass/lowpass), denoise, echo (room/hall), compress,
-        trim_silence, reverse, channels, sample_rate, lofi. Optional start/end trim. Output wav/mp3/m4a/flac/ogg."""
+        trim_silence, reverse, channels, sample_rate, lofi, reverb (room/hall/cathedral/plate), chorus, flanger,
+        phaser, tremolo, vibrato, distortion (soft/hard/bitcrush), gate, limiter, deesser, stereo_widen, pan,
+        autopan (8D), voice_enhance (one-click podcast polish), character (robot/underwater/megaphone/...),
+        speed (tape-style speed+pitch), repair (declick/declip/dehum), remove_vocals (karaoke), leveler.
+        Optional start/end trim. Output wav/mp3/m4a/flac/ogg."""
         src = res(input)
         ext = "." + format.lstrip(".") if format else (src.suffix if kind_of(src) == "audio" else ".wav")
         out = ws.output_path(output, stem=src.name, op="edit", ext=ext, inputs=[src])
         A.edit_audio(src, out, operations, start=start, end=end)
         return done("audio_edit", {"operations": operations, "start": start, "end": end}, [src], [out])
+
+    @mcp.tool()
+    def audio_batch(inputs: list[str], operations: list[dict[str, Any]], format: Optional[str] = None,
+                    output_folder: Optional[str] = None) -> dict[str, Any]:
+        """Apply the same audio_edit pipeline to many files (glob patterns like 'inputs/*.wav' allowed)."""
+        paths: list[Path] = []
+        for pat in inputs:
+            hits = sorted(glob.glob(str(ws.project_dir / pat))) if any(c in pat for c in "*?[") else []
+            paths += [Path(h) for h in hits] if hits else [res(pat)]
+        outs, errors = [], []
+        for src in paths:
+            try:
+                ext = "." + format.lstrip(".") if format else (src.suffix if kind_of(src) == "audio" else ".wav")
+                name = f"{output_folder}/{src.stem}{ext}" if output_folder else None
+                out = ws.output_path(name, stem=src.name, op="batch", ext=ext, inputs=[src])
+                out.parent.mkdir(parents=True, exist_ok=True)
+                A.edit_audio(src, out, operations)
+                outs.append(out)
+            except MediaError as e:
+                errors.append({"input": str(src), "error": str(e)[:300]})
+        return done("audio_batch", {"operations": operations}, paths, outs, errors=errors)
+
+    @mcp.tool()
+    def audio_split_silence(input: str, silence_db: float = -40, min_silence: float = 0.5,
+                            min_length: float = 0.3, format: str = "wav") -> dict[str, Any]:
+        """Split a recording into separate files wherever there is a pause (e.g. one file per sentence,
+        sound effect or song). Quieter than silence_db for at least min_silence seconds counts as a pause."""
+        from . import audio_extra as AX
+
+        src = res(input)
+        outs = AX.split_on_silence(src, ws.outputs_dir, src.stem, silence_db, min_silence, min_length,
+                                   "." + format.lstrip("."))
+        return done("audio_split_silence", {"silence_db": silence_db}, [src], outs)
+
+    @mcp.tool()
+    def audio_loop(input: str, duration: float, fade_out: float = 2.0, output: Optional[str] = None) -> dict[str, Any]:
+        """Repeat music or ambience until it lasts `duration` seconds, fading out at the end."""
+        from . import audio_extra as AX
+
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="loop", ext=src.suffix if kind_of(src) == "audio" else ".wav", inputs=[src])
+        AX.loop_to(src, out, duration, fade_out)
+        return done("audio_loop", {"duration": duration}, [src], [out])
+
+    @mcp.tool()
+    def audio_cut(input: str, remove: list[list[float]], output: Optional[str] = None) -> dict[str, Any]:
+        """Remove sections from audio, e.g. remove=[[3.2, 4.0], [10, 12.5]] cuts out those seconds (ums,
+        mistakes, coughs) and joins the rest with tiny crossfades so there are no clicks."""
+        from . import audio_extra as AX
+
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="cut", ext=src.suffix if kind_of(src) == "audio" else ".wav", inputs=[src])
+        AX.remove_sections(src, out, remove)
+        return done("audio_cut", {"remove": remove}, [src], [out])
+
+    @mcp.tool()
+    def audio_spectrogram(input: str, width: int = 1600, height: int = 600) -> Any:
+        """SEE the frequencies over time (spectrogram) to spot hum, hiss, clipping or where sounds are.
+        Saves a PNG and returns it as an image."""
+        from . import audio_extra as AX
+
+        src = res(input)
+        out = ws.output_path(None, stem=src.name, op="spectrogram", ext=".png", inputs=[src])
+        AX.spectrogram(src, out, width, height)
+        done("audio_spectrogram", {}, [src], [out])
+        im = Image.open(out).convert("RGB")
+        im.thumbnail((1200, 1200))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        return MCPImage(data=buf.getvalue(), format="jpeg")
 
     @mcp.tool()
     def audio_mix(tracks: list[dict[str, Any]], duration: Optional[float] = None, output: Optional[str] = None) -> dict[str, Any]:
