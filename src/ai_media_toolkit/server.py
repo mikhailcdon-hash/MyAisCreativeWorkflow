@@ -645,6 +645,98 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return done("video_edit", {"operations": operations, "start": start, "end": end}, [src], [out])
 
     @mcp.tool()
+    def video_grade(input: str, nodes: list[dict[str, Any]], start: Optional[float] = None,
+                    end: Optional[float] = None, preview_at: Optional[float] = None,
+                    output: Optional[str] = None, quality: int = 18, preset: str = "medium") -> Any:
+        """Colour-grade a video like DaVinci Resolve's colour page: a stack of NODES applied in order to every
+        frame. Each node: {"name", "operations": [any photo ops: adjust, curves (per channel), levels, hsl,
+        split_tone, white_balance, channel_mixer, color_balance, lut_file, filter, blur, sharpen, denoise,
+        glow, vignette, text, redact, ...], "window": mask or list of masks (rect/ellipse/linear/radial/image,
+        px or '%', feather, invert) = power window, "qualifier": colour/luminance mask worked out per frame
+        (e.g. {"kind":"color","color":"#d9a07a","tolerance":0.15} for skin, {"kind":"luminance","low":0.7} for
+        highlights), "track": true = the window follows what is under it, "mix": 0-1 strength, "enabled"}.
+        ANY number can be keyframed: {"keyframes":[{"t":0,"v":0},{"t":2,"v":0.6,"ease":"ease_in_out"}]}
+        (t = seconds from the start of the output). preview_at = seconds: grade just that frame and return it
+        as an image to check before the full render. Size-changing ops (crop, resize, rotate) belong in video_edit.
+        Slower than video_edit (frame by frame), so use video_edit for simple whole-frame looks."""
+        from . import frame_engine as FE
+
+        src = res(input)
+        s = float(start or 0.0)
+        if preview_at is not None:
+            out = ws.output_path(None, stem=src.name, op=f"grade_preview_{preview_at:g}s", ext=".jpg", inputs=[src])
+            FE.preview(src, out, nodes, res, float(preview_at), start=s)
+            done("video_grade", {"nodes": nodes, "preview_at": preview_at}, [src], [out])
+            im = Image.open(out).convert("RGB")
+            im.thumbnail((1200, 1200))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=85)
+            return MCPImage(data=buf.getvalue(), format="jpeg")
+        out = ws.output_path(output, stem=src.name, op="grade", ext=".mp4", inputs=[src])
+        info = FE.render(src, out, nodes, res, start=s, end=end, crf=quality, preset=preset)
+        return done("video_grade", {"nodes": nodes, "start": start, "end": end}, [src], [out], **info)
+
+    @mcp.tool()
+    def video_track(input: str, x: Any, y: Any, width: Any, height: Any, start: float = 0,
+                    end: Optional[float] = None, every: float = 0.1) -> dict[str, Any]:
+        """Follow an object through a video, like After Effects' tracker: draw a box around it on the frame at
+        `start` (px or '%' of the frame). Returns keyframes every `every` seconds with the centre (cx, cy) and
+        top-left (x, y) of the box in pixels, a confidence per keyframe (below 0.5 = shaky), how far it moved,
+        and times where the track got shaky. Use the keyframes to pin text, a blur or an overlay to the object
+        (video_edit text/overlay/redact positions), or use video_grade's track:true for windows."""
+        from . import image_extra as IX
+        from . import tracking as TR
+
+        src = res(input)
+        info = probe(src)
+        if not info.get("has_video"):
+            raise MediaError(f"{src.name} has no picture to track.")
+        W, H = int(info["width"]), int(info["height"])
+        box = (IX._len(x, W), IX._len(y, H), IX._len(width, W), IX._len(height, H))
+        tr = TR.track_box(src, box, start=float(start or 0), end=end)
+        summ = TR.track_summary(tr, every=max(0.02, float(every)))
+        ws.log("video_track", {"box": list(box), "start": start, "end": end}, [src], [])
+        return {"ok": True, "box_size": [round(box[2], 1), round(box[3], 1)], **summ}
+
+    @mcp.tool()
+    def media_scopes(input: str, time: Optional[float] = None) -> Any:
+        """READ an image or a video frame like a colourist: returns a scope sheet (picture, luma waveform,
+        RGB parade, vectorscope with the skin-tone line, histogram) plus numbers: black/white points, midtones,
+        clipped highlights and crushed shadows (%), channel averages, saturation, colour cast and its strength,
+        contrast, skin-tone hue vs the skin-tone line, and plain hints on what to fix. time = seconds for
+        a video (default: the middle)."""
+        import json
+
+        from . import scopes as SC
+
+        src = res(input)
+        info = probe(src)
+        if info["kind"] == "image":
+            im = I.load_image(src).convert("RGB")
+            label = ""
+        elif info["kind"] == "video":
+            t = float(time) if time is not None else float(info.get("duration") or 0) / 2
+            tmpdir = ws.tmp_dir / f"scopes-{os.getpid()}-{id(src)}"
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            paths = V.extract_frames(src, tmpdir, times=[t], fmt="png")
+            if not paths:
+                raise MediaError(f"No frame at {t}s in {src.name}.")
+            im = Image.open(paths[0]).convert("RGB")
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            label = f"{t:.2f}s"
+        else:
+            raise MediaError(f"{src.name} is audio. Use audio_analyze or audio_spectrogram instead.")
+        numbers = SC.scope_numbers(im)
+        sheet = SC.scope_sheet(im, label)
+        out = ws.output_path(None, stem=src.name, op="scopes", ext=".png", inputs=[src])
+        sheet.save(out)
+        done("media_scopes", {"time": time}, [src], [out])
+        buf = io.BytesIO()
+        sheet.save(buf, "JPEG", quality=85)
+        numbers["scope_sheet"] = str(out)
+        return [MCPImage(data=buf.getvalue(), format="jpeg"), json.dumps(numbers, indent=1)]
+
+    @mcp.tool()
     def video_trim(input: str, start: float = 0, end: Optional[float] = None, duration: Optional[float] = None,
                    fast_copy: bool = False, output: Optional[str] = None) -> dict[str, Any]:
         """Cut out a section (seconds). fast_copy=true is instant and lossless but snaps to keyframes."""
