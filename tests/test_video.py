@@ -226,3 +226,18 @@ def test_hdr_iphone_video_is_edited_in_normal_range(call, tmp_path, ws):
     assert len(cached) == 1
     call("video_trim", input=str(src), start=0, end=0.5)  # second use reuses the same copy
     assert len(list((ws.project_dir / "cache").rglob("*.mp4"))) == 1
+
+
+def test_video_without_sound(call, tmp_path):
+    """Screen recordings often have no audio track; audio steps must cope or say why."""
+    import subprocess
+    src = tmp_path / "screen.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=2",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)], check=True)
+    r = call("video_edit", input=str(src), operations=[{"op": "normalize_audio"}, {"op": "volume", "db": 3}])
+    assert r["info"]["duration"] > 1.5
+    r = call("video_export_social", input=str(src), targets=["square"])
+    assert r["exports"]
+    with pytest.raises(Exception) as e:
+        call("video_jump_cut", input=str(src))
+    assert "no audio" in str(e.value)

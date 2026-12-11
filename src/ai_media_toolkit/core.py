@@ -608,7 +608,8 @@ SETTING_SYNONYMS = {
     "strength": ["amount"], "amount": ["strength"], "radius": ["amount", "sigma"], "color": ["colour"],
     "position": ["anchor"], "pos": ["anchor"], "align": ["anchor"], "duration": ["seconds"], "length": ["duration"],
     "fontsize": ["size", "font_size"], "font_size": ["size"], "file": ["path"], "src": ["path"], "image": ["path"],
-    "start_time": ["start"], "end_time": ["end"], "db": ["gain_db", "db_change"], "gain": ["gain_db", "volume"],
+    "start_time": ["start"], "end_time": ["end"], "db": ["gain_db", "db_change"], "gain": ["db", "gain_db", "volume"], "gain_db": ["db"], "decibels": ["db"],
+    "volume": ["db", "factor"], "multiplier": ["factor"], "speed": ["factor"], "rate": ["factor", "fps"],
     "brightness_percent": ["brightness"], "angle": ["degrees"], "degrees": ["angle"],
 }
 
