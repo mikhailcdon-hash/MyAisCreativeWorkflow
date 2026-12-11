@@ -70,3 +70,24 @@ def test_auto_reframe_vertical_to_landscape_and_errors(call, ws):
         call("video_auto_reframe", input="inputs/tall.mp4", aspect="tall")
     with pytest.raises(Exception, match="follow"):
         call("video_auto_reframe", input="inputs/tall.mp4", follow="cats")
+
+
+def test_video_export_social(call, mover):
+    from ai_media_toolkit.core import probe
+
+    r = call("video_export_social", input=str(mover), targets=["youtube", "shorts", "tiktok", "square", "640x480"],
+             output_folder="social")
+    by_size = {e["size"]: e for e in r["exports"]}
+    assert set(by_size) == {"1920x1080", "1080x1920", "1080x1080", "640x480"}
+    assert sorted(by_size["1080x1920"]["for"]) == ["shorts", "tiktok"]  # same size, one file
+    for size, e in by_size.items():
+        info = probe(__import__("pathlib").Path(e["file"]))
+        assert f"{info['width']}x{info['height']}" == size and "/social/" in e["file"]
+    r2 = call("video_export_social", input=str(mover), targets=["reels"], reframe="blur", loudness=None)
+    assert r2["exports"][0]["size"] == "1080x1920"
+    import pytest
+
+    with pytest.raises(Exception, match="Unknown target"):
+        call("video_export_social", input=str(mover), targets=["myspace"])
+    with pytest.raises(Exception, match="outside the workspace"):
+        call("video_export_social", input=str(mover), targets=["square"], output_folder="/" + "../" * 12 + "tmp/escape_test")

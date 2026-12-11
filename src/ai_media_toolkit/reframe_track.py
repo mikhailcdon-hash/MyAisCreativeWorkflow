@@ -152,7 +152,7 @@ def track_path(maps: np.ndarray, window: float, cuts: list[int], rate: float, sm
 
 def auto_reframe(src: Path, out: Path, tmp, *, aspect: str = "9:16", width: Optional[int] = None,
                  height: Optional[int] = None, smoothness: float = 1.0, follow: str = "auto",
-                 crf: int = 18) -> dict[str, Any]:
+                 crf: int = 18, audio_filter: Optional[str] = None) -> dict[str, Any]:
     weights = {"auto": (1.0, 1.0, 0.5), "people": (2.0, 0.6, 0.3), "motion": (0.3, 2.0, 0.3), "center": (0, 0, 0)}
     if follow not in weights:
         raise MediaError("follow must be auto, people, motion or center.")
@@ -203,7 +203,10 @@ def auto_reframe(src: Path, out: Path, tmp, *, aspect: str = "9:16", width: Opti
     path_esc = str(cmd_file).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     vf = f"sendcmd=f='{path_esc}',crop=w={cw}:h={ch}:x={x0}:y={y0}{scale},setsar=1"
     args = ["-i", str(src), "-vf", vf, "-c:v", "libx264", "-crf", str(crf), "-preset", "medium", "-pix_fmt", "yuv420p"]
-    args += ["-c:a", "aac", "-b:a", "192k"] if info.get("has_audio") else ["-an"]
+    if info.get("has_audio"):
+        args += (["-af", audio_filter] if audio_filter else []) + ["-c:a", "aac", "-b:a", "192k"]
+    else:
+        args += ["-an"]
     run_ffmpeg([*args, "-movflags", "+faststart", str(out)])
     moves = float(np.abs(np.diff(pos)).sum()) / max(span, 1) if len(pos) > 1 else 0.0
     return {"crop": {"width": cw, "height": ch, "axis": axis}, "shots": len(cuts) + 1,

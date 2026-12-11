@@ -107,3 +107,16 @@ def test_bad_settings_explain_themselves(call):
         call("video_edit", input="inputs/clip1.mp4", operations=[{"op": "adjust", "contrast": 25}])
     with pytest.raises(Exception, match="Bad settings for audio op"):
         call("audio_edit", input="inputs/voice.wav", operations=[{"op": "volume", "loud": 3}])
+
+
+def test_output_folders_stay_in_the_workspace(call):
+    import pytest
+
+    escape = "/" + "../" * 12 + "tmp/escape_folder_test"
+    with pytest.raises(Exception, match="outside the workspace"):
+        call("video_extract_frames", input="inputs/clip1.mp4", count=1, output_folder=escape)
+    with pytest.raises(Exception, match="outside the workspace"):
+        call("image_batch", inputs=["inputs/photo.jpg"], operations=[{"op": "flip"}], output_folder=escape)
+    import os
+
+    assert not os.path.exists("/tmp/escape_folder_test")

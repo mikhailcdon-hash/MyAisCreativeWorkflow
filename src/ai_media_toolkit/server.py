@@ -85,6 +85,14 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         result.update(extra)
         return result
 
+    def out_dir(name: str) -> Path:
+        """A folder inside outputs/, refusing names that climb out of the workspace."""
+        folder = (ws.outputs_dir / name).resolve()
+        if not ws._output_allowed(folder / "x"):
+            raise MediaError(f"Refusing to write outside the workspace: {folder}. Give a folder name inside outputs.")
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
     def img_out(src_stem: str, op: str, output: Optional[str], fmt: Optional[str], default_ext: str, inputs: list[Path]) -> Path:
         ext = "." + (fmt or "").lower().lstrip(".") if fmt else (Path(output).suffix if output and Path(output).suffix else default_ext)
         if ext == ".jpeg":
@@ -263,8 +271,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                 files.append(res(pat))
         if not files:
             raise MediaError("No images matched.")
-        folder = ws.outputs_dir / (output_folder or "batch")
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = out_dir(output_folder or "batch")
         outs, errors = [], []
         for f in files:
             try:
@@ -689,7 +696,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                              output_folder: Optional[str] = None) -> dict[str, Any]:
         """Export stills: `count` evenly spaced frames, one every `every_seconds`, or at exact `times`."""
         src = res(input)
-        folder = ws.outputs_dir / (output_folder or f"{src.stem}.frames")
+        folder = out_dir(output_folder or f"{src.stem}.frames")
         outs = V.extract_frames(src, folder, every_seconds=every_seconds, count=count, times=times, fmt=format, width=width)
         return done("video_extract_frames", {"count": count, "every_seconds": every_seconds, "times": times}, [src], outs,
                     folder=str(folder))
@@ -1169,6 +1176,65 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         VS.keep_only(src, out, spans, crf=quality)
         return done("video_highlights", {"duration": duration, "segment": segment, "focus": focus}, [src], [out],
                     segments=[[a, b] for a, b in spans])
+
+    VIDEO_TARGETS = {
+        "youtube": (1920, 1080), "youtube_shorts": (1080, 1920), "shorts": (1080, 1920), "tiktok": (1080, 1920),
+        "reels": (1080, 1920), "instagram_story": (1080, 1920), "instagram_reels": (1080, 1920),
+        "instagram_feed": (1080, 1350), "instagram_portrait": (1080, 1350), "square": (1080, 1080),
+        "instagram_square": (1080, 1080), "x": (1920, 1080), "twitter": (1920, 1080), "linkedin": (1920, 1080),
+        "facebook_feed": (1080, 1350), "landscape_720": (1280, 720),
+    }
+
+    @mcp.tool()
+    def video_export_social(input: str, targets: Optional[list[str]] = None, reframe: str = "auto",
+                            loudness: Optional[float] = -14, quality: int = 20,
+                            output_folder: Optional[str] = None) -> dict[str, Any]:
+        """One video -> a version for every platform, sized right and at the loudness the platforms play back
+        at (-14 LUFS; None keeps the sound as it is). targets: youtube, shorts, tiktok, reels, instagram_story,
+        instagram_feed (4:5), square, x, linkedin, facebook_feed, or 'WIDTHxHEIGHT'. Default: youtube, shorts,
+        instagram_feed, square. reframe for other shapes: auto (crop follows the action), blur (whole frame over
+        a blurred fill), crop (centre) or pad (bars). Targets of the same size share one file."""
+        from . import reframe_track as RT
+
+        if reframe not in ("auto", "blur", "crop", "pad"):
+            raise MediaError("reframe must be auto, blur, crop or pad.")
+        src = res(input)
+        info = probe(src)
+        W, H = int(info.get("width") or 0), int(info.get("height") or 0)
+        if not W:
+            raise MediaError(f"{src.name} has no video.")
+        sizes: dict[tuple[int, int], list[str]] = {}
+        for t in targets or ["youtube", "shorts", "instagram_feed", "square"]:
+            key = str(t).lower().strip()
+            if key in VIDEO_TARGETS:
+                size = VIDEO_TARGETS[key]
+            else:
+                try:
+                    a, b = (int(v) for v in key.split("x"))
+                    size = (V.even(a), V.even(b))
+                except ValueError:
+                    raise MediaError(f"Unknown target {t!r}. Use {', '.join(VIDEO_TARGETS)} or 'WIDTHxHEIGHT'.") from None
+            sizes.setdefault(size, []).append(key)
+        folder = out_dir(output_folder) if output_folder else ws.outputs_dir
+        af = f"loudnorm=I={loudness}:TP=-1.5:LRA=11" if loudness is not None else None
+        made, outs = [], []
+        for (tw, th), names in sizes.items():
+            label = names[0] if len(names) == 1 else f"{tw}x{th}"
+            out = ws.output_path(str(folder / f"{src.stem}_{label}.mp4"), stem=src.name, op=label, ext=".mp4",
+                                 inputs=[src])
+            same = abs(tw / th - W / H) < 0.01
+            if not same and reframe == "auto":
+                RT.auto_reframe(src, out, ws.tmp_file, aspect=f"{tw}:{th}", width=tw, crf=quality, audio_filter=af)
+            else:
+                ops: list[dict[str, Any]] = ([{"op": "resize", "width": tw, "height": th, "mode": "fill"}] if same else
+                                             [{"op": "reframe", "width": tw, "height": th, "mode": reframe}])
+                if af and info.get("has_audio"):
+                    ops.append({"op": "normalize_audio", "target_lufs": loudness})
+                V.edit_video(src, out, ops, res, ws.tmp_file, crf=quality)
+            outs.append(out)
+            made.append({"file": str(out), "size": f"{tw}x{th}", "for": names})
+        done("video_export_social", {"targets": targets, "reframe": reframe, "loudness": loudness}, [src], outs)
+        return {"ok": True, "exports": made}
 
     # ================================================================ colour (LUTs)
 
