@@ -1453,7 +1453,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         highlighted), shape_burst {title | logo}. Common params: width, height, duration, style
         (dark, light, neon, cinematic, sakura), accent, font, video (play over a video background).
         callout, news_ticker and word_captions render transparent (.mov) unless given a video/background, ready
-        to place over footage with video_overlay. Returns the scene JSON (edit it and call motion_render for
+        to place over footage with video_edit's overlay op. Returns the scene JSON (edit it and call motion_render for
         custom versions) and, if render=true, the rendered video."""
         scene = M.template(name, {**(params or {}), "_resolve": res})
         result: dict[str, Any] = {}

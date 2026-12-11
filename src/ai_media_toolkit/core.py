@@ -21,7 +21,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 HEIF_EXTS = {".heic", ".heif"}  # iPhone photos
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"} | HEIF_EXTS
@@ -601,7 +601,27 @@ def unknown_op_message(kind: str, name: Any, available: list[str], elsewhere: Op
     return msg + f" Available: {', '.join(sorted(available))}"
 
 
-def explain_params(kind: str, name: str, err: Any) -> str:
+# Names an agent tends to guess, mapped to what the operations call them.
+SETTING_SYNONYMS = {
+    "scale": ["width_percent", "width", "zoom", "factor"], "size": ["width", "font_size", "size_percent"],
+    "alpha": ["opacity"], "transparency": ["opacity"], "intensity": ["amount", "strength"], "level": ["amount"],
+    "strength": ["amount"], "amount": ["strength"], "radius": ["amount", "sigma"], "color": ["colour"],
+    "position": ["anchor"], "pos": ["anchor"], "align": ["anchor"], "duration": ["seconds"], "length": ["duration"],
+    "fontsize": ["size", "font_size"], "font_size": ["size"], "file": ["path"], "src": ["path"], "image": ["path"],
+    "start_time": ["start"], "end_time": ["end"], "db": ["gain_db", "db_change"], "gain": ["gain_db", "volume"],
+    "brightness_percent": ["brightness"], "angle": ["degrees"], "degrees": ["angle"],
+}
+
+
+def _suggest_setting(wrong: str, fields: list[str]) -> str:
+    import difflib
+
+    picks = [f for f in SETTING_SYNONYMS.get(wrong.lower(), []) if f in fields]
+    picks += [f for f in difflib.get_close_matches(wrong, fields, n=2, cutoff=0.6) if f not in picks]
+    return (" (did you mean " + " or ".join(picks[:2]) + "?)") if picks else ""
+
+
+def explain_params(kind: str, name: str, err: Any, fields: Optional[list[str]] = None) -> str:
     """Turn a pydantic ValidationError into one readable line per problem, for the agent to fix its call."""
     parts = []
     for e in err.errors(include_url=False):
@@ -609,7 +629,7 @@ def explain_params(kind: str, name: str, err: Any) -> str:
         typ = e.get("type", "")
         msg = str(e.get("msg", "")).removeprefix("Value error, ")
         if typ == "extra_forbidden":
-            msg = "is not a setting of this operation"
+            msg = "is not a setting of this operation" + _suggest_setting(field, fields or [])
         elif typ == "missing":
             msg = "is required"
         parts.append(f"{field} {msg}" if not msg.startswith(field) else msg)

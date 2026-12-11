@@ -127,7 +127,7 @@ def audio_filters(ops: list[dict[str, Any]], duration: float, sample_rate: int) 
         try:
             p = model(**{k: v for k, v in op.items() if k != "op"})
         except ValidationError as e:
-            raise MediaError(explain_params("audio", op["op"], e)) from None
+            raise MediaError(explain_params("audio", op["op"], e, list(model.model_fields))) from None
         handler = EXTRA_HANDLERS.get(type(p))
         if handler:
             fs += handler(p, duration, sample_rate)

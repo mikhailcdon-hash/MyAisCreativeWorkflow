@@ -1072,7 +1072,7 @@ def apply_op(im: Image.Image, op: dict[str, Any], resolve: Callable[[str], Path]
     try:
         p = spec.model(**params)
     except ValidationError as e:
-        raise MediaError(explain_params("image", name, e)) from None
+        raise MediaError(explain_params("image", name, e, list(spec.model.model_fields))) from None
     if name == "lut":
         lut = _load_cube(resolve(p.path))
         rgb, alpha = _split_alpha(im)

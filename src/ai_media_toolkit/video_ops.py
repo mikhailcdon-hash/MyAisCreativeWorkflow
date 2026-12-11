@@ -292,8 +292,35 @@ def _curve_str(points: list[list[float]]) -> str:
     return " ".join(f"{max(0, min(1, a / 255)):.4f}/{max(0, min(1, b / 255)):.4f}" for a, b in sorted(points))
 
 
+_FILTER_UNSAFE = set("'\"\\:;,[]=%")
+
+
+def _filter_safe(p: Path) -> Path:
+    """A path that can sit inside an ffmpeg filter option. Paths with quotes, colons, brackets or non-ASCII
+    letters (e.g. "Mik's look: warm.cube") can't be escaped reliably there, so small files like LUTs, fonts and
+    command lists get a plain-named copy in the temp folder instead."""
+    import hashlib
+    import shutil
+    import tempfile
+
+    p = Path(p)
+    text = str(p)
+    if text.isascii() and not (_FILTER_UNSAFE & set(text)):
+        return p
+    st = p.stat()
+    key = hashlib.sha1(f"{p.resolve()}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()[:12]
+    folder = Path(tempfile.gettempdir()) / "ai-media-toolkit-files"
+    folder.mkdir(parents=True, exist_ok=True)
+    safe = folder / f"{key}{p.suffix.lower() if p.suffix.isascii() else ''}"
+    if not safe.exists():
+        part = folder / f".{key}.part"
+        shutil.copyfile(p, part)
+        part.replace(safe)
+    return safe
+
+
 def _esc_path(p: Path) -> str:
-    return str(p).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+    return str(_filter_safe(Path(p))).replace("\\", "/")
 
 
 class Graph:
@@ -371,7 +398,7 @@ def apply_video_op(g: Graph, op: dict[str, Any], resolve: Resolver, tmp: TmpMake
     try:
         p = model(**{k: v for k, v in op.items() if k != "op"})
     except ValidationError as e:
-        raise MediaError(explain_params("video", name, e)) from None
+        raise MediaError(explain_params("video", name, e, list(model.model_fields))) from None
     handler = EXTRA_HANDLERS.get(type(p))
     if handler:
         handler(g, p, resolve, tmp)

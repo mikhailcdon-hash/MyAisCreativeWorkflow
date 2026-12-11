@@ -199,3 +199,12 @@ def test_long_calls_send_progress_and_schemas_stay_clean(tmp_path):
 
     asyncio.run(go())
     assert notes and "still working" in notes[0], notes
+
+
+def test_wrong_setting_names_get_a_suggestion(call):
+    with pytest.raises(Exception) as e:
+        call("video_edit", input="inputs/clip1.mp4", operations=[{"op": "overlay", "path": "inputs/photo.jpg", "scale": 0.3}])
+    assert "did you mean width_percent" in str(e.value)
+    with pytest.raises(Exception) as e:
+        call("image_edit", input="inputs/photo.jpg", operations=[{"op": "adjust", "saturaton": 0.2}])
+    assert "did you mean saturation" in str(e.value)

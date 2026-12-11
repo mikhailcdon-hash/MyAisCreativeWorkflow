@@ -74,3 +74,17 @@ def test_color_match_video_and_color_ops(call, ws):
     gray = out_path(call("video_extract_frames", input=str(out_path(r2)), count=1))
     px = np.asarray(Image.open(gray).convert("RGB"), np.float32)
     assert np.abs(px[..., 0] - px[..., 2]).mean() < 6  # black and white
+
+
+def test_lut_and_reframe_with_awkward_file_names(call, tmp_path):
+    """Apostrophes, colons, brackets and emoji in paths used inside ffmpeg filters."""
+    import shutil
+    folder = tmp_path / "Mik's stuff: v2"
+    folder.mkdir()
+    r = call("lut_create", operations=[{"op": "adjust", "contrast": 0.2}], output="plain.cube")
+    lut = folder / "Mik's look: warm [1] 😀.cube"
+    shutil.copy(r["output"], lut)
+    clip = folder / "day 1: Mik's [final].mp4"
+    shutil.copy(call("media_probe", path="inputs/clip1.mp4")["path"], clip)
+    r = call("video_edit", input=str(clip), end=1.0, operations=[{"op": "lut", "path": str(lut)}])
+    assert r["info"]["duration"] > 0.5

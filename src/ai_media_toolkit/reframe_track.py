@@ -200,7 +200,9 @@ def auto_reframe(src: Path, out: Path, tmp, *, aspect: str = "9:16", width: Opti
     if oh and not ow:
         ow = even(oh * ta)
     scale = f",scale={ow}:{oh}:flags=lanczos" if ow else ""
-    path_esc = str(cmd_file).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    from . import video_ops as V
+
+    path_esc = V._esc_path(cmd_file)
     vf = f"sendcmd=f='{path_esc}',crop=w={cw}:h={ch}:x={x0}:y={y0}{scale},setsar=1"
     args = ["-i", str(src), "-vf", vf, "-c:v", "libx264", "-crf", str(crf), "-preset", "medium", "-pix_fmt", "yuv420p"]
     if info.get("has_audio"):
