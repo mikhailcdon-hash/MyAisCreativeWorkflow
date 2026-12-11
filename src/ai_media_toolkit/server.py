@@ -988,6 +988,32 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return done("video_green_screen", {"color": color, "similarity": similarity}, [fg, bg], [out])
 
     @mcp.tool()
+    def video_multicam(inputs: list[str], cuts: Optional[list[dict[str, Any]]] = None, mode: str = "auto",
+                       every: float = 4.0, min_shot: float = 2.0, wide: Optional[int] = None,
+                       offsets: Optional[list[float]] = None, audio_from: int = 1, max_offset: float = 60.0,
+                       output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
+        """Multicam edit: line up 2-9 camera angles of the same moment by their sound (no clapperboard needed),
+        then cut between them. Angles are numbered from 1 in the order given; angle 1 sets the clock, size and
+        frame rate. cuts: [{"at": seconds, "angle": n}, ...] for your own edit, or mode "auto" (cut to whichever
+        camera's own mic is loudest, which follows the speaker in podcasts and interviews; wide = angle to use
+        when nobody stands out) or "cycle" (switch every `every` seconds). min_shot stops quick flips.
+        audio_from: which angle's sound to keep. offsets: skip auto-sync, seconds each angle starts after angle 1.
+        Returns the offsets found, a sync confidence per angle, and the shot list."""
+        from . import multicam as MC
+
+        srcs = [res(p) for p in inputs]
+        out = ws.output_path(output, stem=srcs[0].name if srcs else "multicam", op="multicam", ext=".mp4",
+                             inputs=srcs)
+        r = MC.build(srcs, out, cuts=cuts, mode=mode, every=every, min_shot=min_shot, wide=wide, offsets=offsets,
+                     audio_from=audio_from, max_offset=max_offset, crf=quality)
+        res_ = done("video_multicam", {"angles": len(srcs), "mode": "cuts" if cuts else mode}, srcs, [out])
+        res_["multicam"] = r
+        weak = [i + 1 for i, c in enumerate(r["sync_confidence"]) if c is not None and c < 0.3]
+        if weak:
+            res_["note"] = (f"Sync is uncertain for angle(s) {weak}: check a frame, or pass offsets yourself.")
+        return res_
+
+    @mcp.tool()
     def video_cutout(input: str, mask: Any = None, box: Optional[list[float]] = None, background: Any = "transparent",
                      start: float = 0, end: Optional[float] = None, smooth: float = 0.5, spill: float = 0.0,
                      save_matte: bool = False, output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
