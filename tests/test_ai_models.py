@@ -129,3 +129,53 @@ def test_real_model_in_tools(call, ws, monkeypatch):
     assert a[120, 160] > 200 and a[10, 10] < 40
     call("image_edit", input="inputs/p.png",
          operations=[{"op": "mask_to_alpha", "mask": {"kind": "subject", "method": "ai", "model": "fast"}}])
+
+
+class _FakeInpaint:
+    """Stands in for an ONNX inpainting model: fills with flat green, in 0-255 like some LaMa exports."""
+
+    class _In:
+        def __init__(self, name, shape):
+            self.name, self.shape = name, shape
+
+    def __init__(self, shape):
+        self.shape = shape
+        self.seen = None
+
+    def get_inputs(self):
+        return [self._In("image", self.shape), self._In("mask", [1, 1] + self.shape[2:])]
+
+    def run(self, _names, feeds):
+        x, m = feeds["image"], feeds["mask"]
+        self.seen = x.shape
+        assert x[0, :, m[0, 0] > 0.5].max() == 0  # the hole is blanked before the model sees it
+        y = np.zeros_like(x)
+        y[:, 1] = 255.0
+        return [y]
+
+
+@pytest.mark.parametrize("shape", [[1, 3, 512, 512], [1, 3, "h", "w"]])
+def test_inpaint_model_hook(call, ws, monkeypatch, shape):
+    from ai_media_toolkit import ai_models as AI
+
+    fake = _FakeInpaint(shape)
+    model = ws.project_dir / "inputs" / "fake_lama.onnx"
+    model.write_bytes(b"stand-in")
+    monkeypatch.setattr(AI, "session", lambda path: fake)
+    r = call("image_edit", input="inputs/photo.jpg", output="filled_ai.png", operations=[
+        {"op": "content_aware_fill", "regions": [{"x": 820, "y": 170, "width": 110, "height": 110}],
+         "grow": 0, "model": "inputs/fake_lama.onnx"}])
+    from PIL import Image
+
+    out = np.asarray(Image.open(r["output"]).convert("RGB"), np.int32)
+    src = np.asarray(Image.open(ws.project_dir / "inputs" / "photo.jpg").convert("RGB"), np.int32)
+    assert tuple(out[225, 875]) == (0, 255, 0)  # filled by the model
+    assert np.abs(out[600:, :200] - src[600:, :200]).max() <= 2  # the rest untouched
+    if shape[2] == 512:
+        assert fake.seen == (1, 3, 512, 512)
+    else:
+        assert fake.seen[2] % 8 == 0 and fake.seen[3] % 8 == 0
+    with pytest.raises(Exception, match="wasn't found"):
+        call("image_edit", input="inputs/photo.jpg", operations=[
+            {"op": "content_aware_fill", "regions": [{"x": 10, "y": 10, "width": 20, "height": 20}],
+             "model": "/nowhere/lama.onnx"}])

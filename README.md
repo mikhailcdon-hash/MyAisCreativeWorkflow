@@ -8,7 +8,7 @@ You add it to Claude (or any MCP client) as an MCP server, then just ask:
 > "Make a 5-second animated title card that says SPRING DROP."
 > "Take the pauses out of my talking-head video, add pop-up captions and make a vertical version."
 
-Think of it as Photoshop, Premiere, After Effects and Audition rolled into 82 tools, with
+Think of it as Photoshop, Premiere, After Effects and Audition rolled into 83 tools, with
 plain JSON inputs instead of menus and sliders.
 
 ## Why it's built for AIs
@@ -31,7 +31,7 @@ plain JSON inputs instead of menus and sliders.
 | Workspace | `workspace_info`, `project_open`, `media_list`, `media_import`, `media_probe`, `media_preview`, `history`, `list_operations`, `doctor`, `ai_models` (see, download or remove the trained AI models) |
 | Photos | `image_edit`, `image_batch`, `image_create`, `image_composite`, `image_grid`, `image_remove_background`, `image_convert`, `image_analyze`, `image_compare`, `image_palette`, `image_export_sizes` (every social size in one go), `image_mask_preview` |
 | Video | `video_edit`, `video_trim`, `video_cut`, `video_concat` (with transitions), `video_speed`, `video_speed_ramp`, `video_reverse`, `video_loop` (incl. boomerang), `video_freeze_frame`, `video_add_audio` (replace, mix or duck), `video_extract_audio`, `video_extract_frames`, `video_thumbnails`, `video_from_images` (Ken Burns slideshows), `video_subtitles`, `video_export` (mp4, webm, mov, mkv, gif, and render presets for H.265, AV1, ProRes 422/HQ/4444, DNxHR, lossless FFV1, and HDR10 or HLG HDR that keeps the full range of iPhone and other HDR footage; H.264, H.265 and AV1 are encoded on the graphics card when one works: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync or AMD AMF), `video_export_social` (one video to YouTube, Shorts/TikTok/Reels, 4:5 feed and square versions in one go, at platform loudness), `video_detect_scenes`, `video_split`, `video_stack`, `video_green_screen`, `video_multicam` (sync 2-9 camera angles by their sound and cut between them by hand, automatically to whoever is talking, or on a rotation), `video_cutout` (rotoscoping without a green screen: cuts a subject out of every frame, optionally tracking a box around it, onto transparency, a colour, a blurred background or another picture or video, and can save the matte), `video_batch`, `timeline_render` |
-| Smart editing | `video_track` (follow an object through a shot, like After Effects' tracker, and get keyframes to pin text, blurs or overlays to it), `video_analyze` (understand a long video without watching it: interest over time, shot changes, peak moments, quiet stretches), `video_highlights` (a highlight reel or trailer from the best moments, cut on quiet points), `video_auto_reframe` (landscape to vertical with a crop that follows the people and action, jumping only at scene cuts), `video_jump_cut` (removes pauses), `video_montage` (cuts clips to the music's beat), `video_audiogram` (podcast clips with a live visualiser), `video_auto_captions`, `audio_transcribe`, `edit_by_transcript` (cut filler words, stutters or any phrase by editing the words, like Descript) |
+| Smart editing | `video_track` (follow an object through a shot, like After Effects' tracker, and get keyframes to pin text, blurs or overlays to it), `video_camera_track` (3D camera tracking, like After Effects' 3D Camera Tracker: works out how the real camera moved, its lens and a 3D point cloud with the ground, and writes a Blender script that builds the animated camera over the footage, so 3D objects and text sit in the shot), `video_analyze` (understand a long video without watching it: interest over time, shot changes, peak moments, quiet stretches), `video_highlights` (a highlight reel or trailer from the best moments, cut on quiet points), `video_auto_reframe` (landscape to vertical with a crop that follows the people and action, jumping only at scene cuts), `video_jump_cut` (removes pauses), `video_montage` (cuts clips to the music's beat), `video_audiogram` (podcast clips with a live visualiser), `video_auto_captions`, `audio_transcribe`, `edit_by_transcript` (cut filler words, stutters or any phrase by editing the words, like Descript) |
 | Colour | `video_hdr_grade` (grades HDR footage in full HDR, like Resolve's HDR palette: 32-bit linear light so highlights keep their range, exposure, white balance, contrast, saturation, ASC CDL, lift/gamma/gain, shadows and highlights, with windows, keyframes and mix, out to HDR10, HLG or a tone-mapped SDR version), `video_grade` (a colour page like DaVinci Resolve's: a stack of nodes, each with any photo edits, power windows, colour or brightness keys, a window that follows a tracked object, and keyframes on any number), `media_scopes` (waveform, RGB parade, vectorscope with the skin-tone line and histogram, plus plain readings of clipping, colour cast and skin tones), `color_match` (make one shot, photo or video, match another's colours), `lut_create` (turn any photo colour edit into a .cube LUT for Premiere, Resolve, Final Cut or phones), `lut_from_example` (learn a LUT from an original and a graded copy), and the `color_space` op in `image_edit`, `video_edit` and `video_grade` (turns flat camera log footage into normal video, like Resolve's Color Space Transform: Sony S-Log3, ARRI LogC3/LogC4, Panasonic V-Log, Canon Log 2/3, Apple Log, DJI D-Log, Fujifilm F-Log, Nikon N-Log and HLG, with a filmic highlight roll-off; `lut_create` can export it as a .cube) |
 | Audio | `audio_edit`, `audio_batch`, `audio_mix` (a multitrack mixer like Audition's: per-track effects, pan, volume automation, mute/solo, music that ducks under a voice, a master bus and a loudness target), `audio_noise_reduction` (noise-print cleanup of hiss, hum and room tone, on audio or a video's sound), `audio_concat`, `audio_cut`, `audio_loop`, `audio_fit_length` (remix a song to an exact length on the beat, keeping its real ending), `audio_split_silence`, `audio_generate`, `audio_speak` (text to speech), `audio_voices`, `audio_analyze` (LUFS, peaks, silence), `audio_beats`, `audio_waveform`, `audio_spectrogram` |
 | Motion graphics and compositing | `motion_render` (keyframed scenes that double as a multi-track compositor, like After Effects or a Premiere sequence: video, image, text and shape layers with in-points, blend modes, per-layer effects with keyframes, layer masks and track mattes, and each clip's own sound mixed in), `motion_preview`, `motion_template` |
@@ -45,7 +45,8 @@ colour or image mask, feathered, or an automatic **subject** or **sky** selectio
 Subject and Select Sky, with edges snapped to hair and branches; the subject comes from a trained AI model, see
 [AI models](#ai-models); the same masks work as windows in `video_grade`); blur (gaussian, box, motion, tilt-shift), sharpen, denoise, heal (remove
 spots and small objects), content_aware_fill (remove bigger objects and rebuild the area from real texture
-around it, like Photoshop's Content-Aware Fill), redact (blur, pixelate or black-box faces/plates), vignette, grain, bloom, pixelate,
+around it, like Photoshop's Content-Aware Fill; give it an AI inpainting model, see below, and it invents what was
+behind the object instead), redact (blur, pixelate or black-box faces/plates), vignette, grain, bloom, pixelate,
 halftone, threshold, glitch, stylize; text (auto-fits the frame), shape, gradient, overlay (blend modes),
 watermark (single or tiled), border, drop_shadow, outline, chroma_key, opacity, remove_background, mask_to_alpha.
 
@@ -117,6 +118,12 @@ Ask Claude to run `ai_models` with `action: "download"` to fetch one ahead of ti
 `AI_MEDIA_NO_DOWNLOAD=1` to never download; without a model, masks fall back to a built-in colour and edge
 method. `AI_MEDIA_MODEL_DIR` moves the cache. On a Mac with Apple silicon or a PC with an NVIDIA card, the
 models run on the graphics chip when your onnxruntime build supports it (`doctor` shows which).
+
+**AI fill.** `content_aware_fill` copies real texture from around the hole. For bigger objects, where something
+new has to be invented (the rest of a face, a doorway behind a person), point it at an AI inpainting model with
+`"model": "path/to/model.onnx"` or the `AI_MEDIA_INPAINT_MODEL` setting. It takes LaMa or MI-GAN models in
+ONNX form (image and mask in, picture out), such as the Apache-2.0 LaMa. These aren't downloaded
+automatically, because there is no official ONNX release to check them against; bring your own file.
 
 ### Graphics card encoding
 
@@ -224,12 +231,16 @@ pytest
 ```
 
 The tests generate their own sample photos, clips, music and subtitles, then run every tool against them,
-including a real MCP session over stdio. All 340 pass on Linux with FFmpeg 6.1 (the real AI-model tests run when `AI_MEDIA_TEST_MODEL_DIR` points at downloaded models; they never download). Transcription and system
+including a real MCP session over stdio. All 346 pass on Linux with FFmpeg 6.1 (the real AI-model tests run when `AI_MEDIA_TEST_MODEL_DIR` points at downloaded models; they never download). Transcription and system
 voices are tested with stand-ins, because the test machine has neither a speech model nor a voice installed.
 
 ## Limits
 
-- No AI image or video generation. This toolkit edits media; it doesn't invent it.
+- No text-to-image or text-to-video generation. This toolkit edits media; it doesn't invent it from a prompt.
+  AI fill needs an inpainting model that you supply (see AI models).
+- 3D camera tracking runs on the CPU: a 5-second clip takes about half a minute to a minute. It needs a shot
+  with detail and some camera movement; very blurry or plain shots, or ones full of moving people, solve badly
+  (`solve_error_px` above about 1 says so). Lens distortion isn't modelled, so very wide lenses solve less well.
 - Speech-to-text needs the optional `[transcribe]` install (`pipx install ".[transcribe]"`), and the first
   transcription downloads the speech model once. Text-to-speech uses the computer's own voices, which sound
   fine for drafts and scratch narration but aren't studio quality.

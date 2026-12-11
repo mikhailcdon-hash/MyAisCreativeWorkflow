@@ -229,6 +229,47 @@ def run_matte(rgb: np.ndarray, path: Path, *, side: Optional[int] = None, norm=_
     return np.clip(_resize(out, (w, h)), 0, 1)
 
 
+def run_inpaint(rgb: np.ndarray, hole: np.ndarray, path: Path) -> np.ndarray:
+    """Fill `hole` (HxW bool) in `rgb` (HxWx3 float 0-1) with an inpainting model in ONNX form that takes an
+    image and a mask, like LaMa or MI-GAN exports (inputs: image [1,3,H,W] 0-1 and mask [1,1,H,W] 1 = fill;
+    output [1,3,H,W] 0-1 or 0-255). Works on a crop around the hole and keeps everything else untouched."""
+    sess = session(path)
+    ins = sess.get_inputs()
+    if len(ins) != 2:
+        raise MediaError(f"{path.name} doesn't look like an inpainting model (it should take an image and a mask).")
+    img_in = next((i for i in ins if "mask" not in i.name.lower()), ins[0])
+    mask_in = next(i for i in ins if i is not img_in)
+    H, W = hole.shape
+    ys, xs = np.nonzero(hole)
+    if not len(ys):
+        return rgb
+    hh, hw = int(np.ptp(ys)) + 1, int(np.ptp(xs)) + 1
+    side = max(hh, hw) * 3 + 32  # the model needs plenty of picture around the hole to know what belongs there
+    cy, cx = (ys.min() + ys.max()) // 2, (xs.min() + xs.max()) // 2
+    y0, x0 = max(0, min(H - side, cy - side // 2)), max(0, min(W - side, cx - side // 2))
+    y1, x1 = min(H, y0 + side), min(W, x0 + side)
+    crop, cm = rgb[y0:y1, x0:x1].astype(np.float32), hole[y0:y1, x0:x1]
+    ch, cw = cm.shape
+    shape = list(img_in.shape)
+    fixed = all(isinstance(d, int) and d > 0 for d in shape[2:4])
+    if fixed:
+        th, tw = int(shape[2]), int(shape[3])
+    else:  # any size the model can take: multiples of 8, at most 1024 on the long side
+        k = min(1.0, 1024 / max(ch, cw))
+        th, tw = max(8, round(ch * k / 8) * 8), max(8, round(cw * k / 8) * 8)
+    x = np.stack([_resize(crop[..., c], (tw, th)) for c in range(3)])[None]
+    m = (_resize(cm.astype(np.float32), (tw, th)) > 0.01).astype(np.float32)[None, None]
+    x = x * (1 - m)  # models are trained with the hole blanked out
+    y = sess.run(None, {img_in.name: x.astype(np.float32), mask_in.name: m})[0]
+    y = np.asarray(y, np.float32).reshape(-1, th, tw)[:3]
+    if y.max() > 2.0:
+        y = y / 255.0
+    y = np.stack([_resize(y[c], (cw, ch)) for c in range(3)], -1)
+    out = rgb.astype(np.float32).copy()
+    out[y0:y1, x0:x1][cm] = np.clip(y[cm], 0, 1)
+    return out
+
+
 def subject(rgb: np.ndarray, name: str = DEFAULT, *, allow_download: Optional[bool] = None) -> np.ndarray:
     s = spec(name)
     path = ensure(s.name, allow_download=allow_download)

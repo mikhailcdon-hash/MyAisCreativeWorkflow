@@ -8,6 +8,9 @@ texture last.
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import numpy as np
 from PIL import Image
 
@@ -231,13 +234,17 @@ class ContentAwareFill(I.Op):
     Fill; it copies real texture such as grass, brick, sky or water, it doesn't invent new things).
     Say what to remove with regions (boxes or circles, like heal) and/or mask (any selection: subject, colour,
     image mask...). grow (px) widens the area to catch edges and shadows. quality fast, normal or best.
-    context: how far around the hole to borrow from, in hole sizes (1.5 default). seed changes the result."""
+    context: how far around the hole to borrow from, in hole sizes (1.5 default). seed changes the result.
+    model: path to an AI inpainting model in ONNX form (LaMa or MI-GAN style: image + mask in, picture out),
+    which can invent what was behind the object instead of copying texture; the AI_MEDIA_INPAINT_MODEL setting
+    makes one the default. Without one, the built-in texture fill is used."""
     regions: Optional[list[IX.Region]] = None
     mask: Optional[Union[IX.Mask, list[IX.Mask]]] = None
     grow: int = Field(4, ge=0, le=100)
     quality: Literal["fast", "normal", "best"] = "normal"
     context: float = Field(1.5, ge=0.5, le=6)
     seed: int = 0
+    model: Optional[str] = None
 
 
 def content_aware_fill(im: Image.Image, p: ContentAwareFill, resolve) -> Image.Image:
@@ -254,7 +261,18 @@ def content_aware_fill(im: Image.Image, p: ContentAwareFill, resolve) -> Image.I
     if not hole.any():
         return im
     arr = np.asarray(im, np.float32) / 255
-    out = fill_region(arr[..., :3], hole, seed=p.seed, quality=p.quality, context=p.context)
+    model = p.model or os.environ.get("AI_MEDIA_INPAINT_MODEL")
+    if model:
+        from . import ai_models as AI
+
+        path = Path(model).expanduser()
+        if not path.is_absolute() and resolve is not None:
+            path = resolve(model)
+        if not path.exists():
+            raise MediaError(f"The inpainting model {model} wasn't found.")
+        out = AI.run_inpaint(arr[..., :3], hole, path)
+    else:
+        out = fill_region(arr[..., :3], hole, seed=p.seed, quality=p.quality, context=p.context)
     res = np.concatenate([out, arr[..., 3:]], -1)
     return Image.fromarray(np.clip(res * 255 + 0.5, 0, 255).astype(np.uint8), "RGBA")
 

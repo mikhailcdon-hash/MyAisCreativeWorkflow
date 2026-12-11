@@ -752,6 +752,37 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                     **info)
 
     @mcp.tool()
+    def video_camera_track(input: str, start: float = 0, end: Optional[float] = None,
+                           focal_mm: Optional[float] = None, sensor_mm: float = 36, fov: Optional[float] = None,
+                           camera_height: float = 1.6, max_points: int = 500, max_frames: int = 150,
+                           output: Optional[str] = None) -> dict[str, Any]:
+        """3D camera tracking (match moving), like After Effects' 3D Camera Tracker, Blender's or Resolve's
+        camera tracker: works out how the real camera moved through the scene so 3D objects, text or effects
+        can be added that stick to it. Follows hundreds of points, solves the camera path, lens and a 3D point
+        cloud, and finds the ground. Writes a .json (camera position and rotation per frame, lens, points) and a
+        Blender script (.py: Scripting > Open > Run Script) that builds the animated camera with the footage
+        behind it. Best on shots that move through a detailed scene; a tripod pan is detected and solved as
+        rotation only. Lens: give focal_mm (+ sensor_mm, 36 = full frame) or fov (horizontal degrees) if known;
+        otherwise it is estimated, staying with a typical 60 degree lens unless the footage clearly says
+        otherwise. camera_height (metres) sets the scale. Long clips are tracked on every Nth frame so at most
+        max_frames are used. solve_error_px under about 1 means a good solve."""
+        from . import camera_solve as CS
+
+        src = ws.resolve_input(input)
+        res = CS.solve(src, start=float(start or 0), end=end, focal_mm=focal_mm, sensor_mm=sensor_mm, fov=fov,
+                       camera_height=camera_height, max_points=max_points, max_frames=max_frames)
+        js = ws.output_path(output, stem=src.name, op="camera_solve", ext=".json", inputs=[src])
+        py = js.with_suffix(".py")
+        CS.write_outputs(res, js, py, src)
+        good = res["solve_error_px"] < 1.0
+        summary_ = {k: res[k] for k in ("kind", "lens", "focal_mm", "fov_deg", "solve_error_px",
+                                         "median_error_px", "points_3d", "ground", "every")}
+        return done("video_camera_track", {"start": start, "end": end, "focal_mm": focal_mm, "fov": fov},
+                    [src], [js, py], frames_solved=len(res["frames"]), quality="good" if good else
+                    "rough: try giving the lens (focal_mm or fov), a shorter section, or a shot with more detail",
+                    **summary_)
+
+    @mcp.tool()
     def video_track(input: str, x: Any, y: Any, width: Any, height: Any, start: float = 0,
                     end: Optional[float] = None, every: float = 0.1) -> dict[str, Any]:
         """Follow an object through a video, like After Effects' tracker: draw a box around it on the frame at
