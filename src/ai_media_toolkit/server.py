@@ -1106,6 +1106,33 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return done("video_auto_reframe", {"aspect": aspect, "follow": follow, "smoothness": smoothness}, [src],
                     [out], tracking=info)
 
+    @mcp.tool()
+    def video_analyze(input: str, focus: str = "auto", buckets: int = 40) -> dict[str, Any]:
+        """Understand a long video without watching it: interest over time (movement + loudness), shot
+        changes, the 5 peak moments and the quiet stretches, in `buckets` time slices. Use it to plan cuts, pick
+        thumbnails (video_extract_frames at the peaks) or check pacing. focus: auto | action | loud | speech."""
+        from . import highlights as HL
+
+        src = res(input)
+        return {"ok": True, **HL.timeline_summary(HL.signals(src), max(5, min(200, buckets)), focus)}
+
+    @mcp.tool()
+    def video_highlights(input: str, duration: float = 30, segment: float = 3.0, focus: str = "auto",
+                         output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
+        """Make a highlight reel / trailer: picks the best `segment`-second moments (most movement and sound,
+        a bit of every shot) up to `duration` seconds in total, keeps them in story order and cuts on quiet
+        points so words aren't chopped. focus: auto | action | loud | speech. Returns the chosen time spans."""
+        from . import highlights as HL
+        from . import video_smart as VS
+
+        src = res(input)
+        sig = HL.signals(src)
+        spans = HL.pick_highlights(sig, duration, segment, focus)
+        out = ws.output_path(output, stem=src.name, op="highlights", ext=".mp4", inputs=[src])
+        VS.keep_only(src, out, spans, crf=quality)
+        return done("video_highlights", {"duration": duration, "segment": segment, "focus": focus}, [src], [out],
+                    segments=[[a, b] for a, b in spans])
+
     # ================================================================ colour (LUTs)
 
     @mcp.tool()

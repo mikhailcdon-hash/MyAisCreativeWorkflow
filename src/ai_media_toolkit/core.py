@@ -477,7 +477,8 @@ OP_HINTS = {
     "slow_motion": "video_speed tool", "loudness": "normalize", "noise_reduction": "denoise",
     "bass": "eq", "treble": "eq", "highpass": "eq", "lowpass": "eq", "gain": "volume", "fade_in": "fade",
     "fade_out": "fade", "karaoke": "remove_vocals", "robot": "character", "vertical": "reframe (video) or crop", "auto_reframe": "the video_auto_reframe tool",
-    "track": "the video_auto_reframe tool", "follow_subject": "the video_auto_reframe tool",
+    "track": "the video_auto_reframe tool", "highlights": "the video_highlights tool",
+    "trailer": "the video_highlights tool", "best_moments": "the video_highlights tool", "follow_subject": "the video_auto_reframe tool",
 }
 
 

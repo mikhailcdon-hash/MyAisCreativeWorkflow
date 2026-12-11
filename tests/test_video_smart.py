@@ -41,3 +41,34 @@ def test_audiogram(call, style):
              title="Episode 12", subtitle="The one about editing", style=style, width=540, height=540)
     i = r["info"]
     assert (i["width"], i["height"]) == (540, 540) and abs(i["duration"] - 2) < 0.2 and i["has_audio"]
+
+
+@pytest.fixture(scope="module")
+def event_clip(ws):
+    # 20 s: calm grey and near-silent, except a busy, loud stretch from 8 s to 12 s
+    p = ws.project_dir / "inputs" / "event.mp4"
+    ff("-f", "lavfi", "-i", "color=c=gray:s=320x240:r=25:d=20", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=20",
+       "-f", "lavfi", "-i", "sine=f=300:d=20", "-filter_complex",
+       "[0][1]overlay=enable='between(t,8,12)'[v];[2]volume='if(between(t,8,12),1,0.02)':eval=frame[a]",
+       "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(p))
+    return "inputs/event.mp4"
+
+
+def test_video_analyze_finds_the_action(call, event_clip):
+    r = call("video_analyze", input=event_clip, buckets=10)
+    assert r["shots"] == 3 and r["shot_changes"] == [8.0, 12.0]
+    assert all(8 <= p <= 12.5 for p in r["peaks"]), r["peaks"]
+    assert [0.0, 8.0] in r["quiet_stretches"] and len(r["timeline"]) == 10
+    best = max(r["timeline"], key=lambda row: row["interest"])
+    assert 8 <= best["start"] < 12
+
+
+def test_video_highlights(call, event_clip):
+    r = call("video_highlights", input=event_clip, duration=4, segment=2)
+    a, b = r["segments"][0]
+    assert len(r["segments"]) == 1 and 7.5 <= a <= 9 and 11.5 <= b <= 13, r["segments"]
+    assert abs(r["info"]["duration"] - (b - a)) < 0.3 and r["info"]["has_audio"]
+    with pytest.raises(Exception, match="all of it"):
+        call("video_highlights", input=event_clip, duration=60)
+    with pytest.raises(Exception, match="focus"):
+        call("video_highlights", input=event_clip, duration=5, focus="cats")
