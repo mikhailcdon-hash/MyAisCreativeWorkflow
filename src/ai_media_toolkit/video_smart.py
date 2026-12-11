@@ -83,6 +83,19 @@ def beat_grid(music: Path, sensitivity: float = 1.5) -> tuple[list[float], Optio
         gaps = [b - a for a, b in zip(beats, beats[1:]) if 0.25 < b - a < 2.0]
         if len(gaps) >= 4:
             period = statistics.median(gaps)
+            # refine: fit a straight line through the beats (each given its grid number), so a small tempo
+            # error doesn't add up over a long song
+            idx = [0]
+            for a, b in zip(beats, beats[1:]):  # count steps beat to beat, so drift can't skip a number
+                idx.append(idx[-1] + max(1, round((b - a) / period)))
+            n = len(beats)
+            mi, mb = sum(idx) / n, sum(beats) / n
+            var = sum((i - mi) ** 2 for i in idx)
+            if var > 0:
+                slope = sum((i - mi) * (b - mb) for i, b in zip(idx, beats)) / var
+                if 0.9 * period < slope < 1.1 * period:
+                    period = slope
+                    beats = [mb + (i - mi) * period for i in idx]
             first = beats[0]
             first -= period * int((first + 0.05) / period)  # extend the grid back towards 0
             grid = [first + k * period for k in range(int((dur - first) / period) + 1)]
@@ -250,3 +263,87 @@ def _bars_video(audio: Path, out: Path, w: int, h: int, fps: int, color: tuple[i
         proc.wait()
     if proc.returncode:
         raise MediaError("Rendering the visualiser failed")
+
+
+# ------------------------------------------------------------------ fit music to a length
+
+def fit_music_plan(dur: float, target: float, grid: list[float], bpm: Optional[float]) -> dict[str, Any]:
+    """Plan which parts of a song to play so it lasts `target` seconds and still ends on its real ending:
+    whole bars (or beats, when bars can't get close enough) are taken out of, or repeated in, the middle,
+    then a small tempo nudge hits the exact length."""
+    if target <= 1:
+        raise MediaError("duration should be more than a second.")
+    if not bpm or len(grid) < 16:
+        return {"segments": [(0.0, min(dur, target))], "loop": target > dur, "method": "trim"}
+    beat = 60 / bpm
+    first = grid[0]
+    if abs(dur - target) / target < 0.03:
+        return {"segments": [(0.0, dur)], "method": "tempo"}
+    best = None
+    for unit_beats, name in ((4, "bars"), (1, "beats")):
+        unit = unit_beats * beat
+        marks = [first + k * unit for k in range(int((dur - first) / unit) + 1)]
+        if target < dur:
+            k = max(1, round((dur - target) / unit))
+            options = [a for a in marks if unit <= a and a + k * unit <= dur - unit]
+            if not options:
+                continue
+            a = min(options, key=lambda t: abs(t - target / 2))
+            segs = [(0.0, a), (a + k * unit, dur)]
+            info = {"removed_" + name: k}
+        else:
+            extra = target - dur
+            options = [a for a in marks if unit <= a <= dur - 2 * unit]
+            if not options:
+                continue
+            a = min(options, key=lambda t: abs(t - dur / 2))
+            room = max(1, int((dur - unit - a) / unit))
+            k, reps = min(((k, r) for k in range(1, room + 1) for r in range(1, 64)),
+                          key=lambda kr: (abs(kr[0] * kr[1] * unit - extra), kr[1]))
+            seg = (a, a + k * unit)
+            segs = [(0.0, seg[1])] + [seg] * reps + [(seg[1], dur)]
+            info = {"repeated_" + name: k * reps}
+        length = sum(b - a for a, b in segs)
+        err = abs(length - target) / target
+        if best is None or err < best[0] - 1e-9:
+            best = (err, segs, name, info)
+        if err <= 0.03:
+            break
+    if best is None:
+        return {"segments": [(0.0, min(dur, target))], "loop": target > dur, "method": "trim"}
+    _, segs, name, info = best
+    return {"segments": [(round(a, 3), round(b, 3)) for a, b in segs], "method": name, **info}
+
+
+def fit_music(src: Path, out: Path, target: float, fade: float = 0.03, sensitivity: float = 1.5) -> dict[str, Any]:
+    info = probe(src)
+    dur = float(info.get("duration") or 0)
+    if not info.get("has_audio") or dur <= 0:
+        raise MediaError(f"{src.name} has no audio.")
+    grid, bpm = beat_grid(src, sensitivity)
+    plan = fit_music_plan(dur, target, grid, bpm)
+    segs = plan["segments"]
+    length = sum(b - a for a, b in segs)
+    parts = []
+    for i, (a, b) in enumerate(segs):
+        fi = f"afade=t=in:d={fade}," if i else ""
+        fo = f",afade=t=out:st={max(0, b - a - fade):.3f}:d={fade}" if i < len(segs) - 1 else ""
+        parts.append(f"[0:a]atrim={a}:{b},asetpts=PTS-STARTPTS{',' + fi[:-1] if fi else ''}{fo}[s{i}]")
+    chain = "".join(f"[s{i}]" for i in range(len(segs))) + f"concat=n={len(segs)}:v=0:a=1"
+    ratio = length / target
+    if plan.get("loop"):
+        chain += f",aloop=loop=-1:size=2e9,atrim=0:{target}"
+    elif 0.94 <= ratio <= 1.06 and abs(ratio - 1) > 0.001:
+        chain += f",atempo={ratio:.5f}"  # tiny speed change, unnoticeable, lands the ending exactly on time
+    elif plan["method"] != "tempo" and abs(ratio - 1) > 0.001:
+        plan["method"] += " + fade"  # too far off for a tempo nudge: end with a fade instead
+    tail = min(2.0, target / 4)
+    if plan["method"] == "trim" or plan["method"].endswith("fade"):
+        chain += f",afade=t=out:st={max(0, target - tail):.3f}:d={tail:.3f}"
+    chain += f",atrim=0:{target},apad=whole_dur={target}"
+    run_ffmpeg(["-i", str(src), "-filter_complex", ";".join(parts) + ";" + chain + "[aout]", "-map", "[aout]", "-vn"]
+               + A.audio_codec_args(out) + [str(out)])
+    return {"bpm": bpm, "method": plan["method"],
+            **{k: v for k, v in plan.items() if k.startswith(("removed_", "repeated_"))},
+            "tempo_change": round((ratio - 1) * 100, 2) if 0.94 <= ratio <= 1.06 and not plan.get("loop")
+            and plan["method"] in ("bars", "beats", "tempo") else 0}

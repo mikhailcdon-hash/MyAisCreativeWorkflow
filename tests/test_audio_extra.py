@@ -51,3 +51,31 @@ def test_bad_audio_params_are_clear(call):
         call("audio_edit", input="inputs/voice.wav", operations=[{"op": "speed", "factor": 10}])
     with pytest.raises(ToolError):
         call("audio_cut", input="inputs/voice.wav", remove=[[5, 1]])
+
+
+@pytest.mark.parametrize("target", [7.0, 13.0, 31.0])
+def test_audio_fit_length_keeps_the_beat(call, ws, target):
+    import numpy as np
+
+    from ai_media_toolkit import audio_ops as A
+    from conftest import ff
+
+    song = ws.project_dir / "inputs" / "song20.wav"
+    if not song.exists():
+        ff("-f", "lavfi", "-i", "sine=frequency=220:duration=20", "-af",
+           "volume='if(lt(mod(t,0.5),0.08),1,0.05)':eval=frame", str(song))
+    r = call("audio_fit_length", input="inputs/song20.wav", duration=target)
+    assert abs(r["info"]["duration"] - target) < 0.05
+    assert r["bpm"] == 120.0 and r["method"] in ("bars", "beats") and abs(r["tempo_change"]) < 3.5
+    beats = A.beats(out_path(r))
+    gaps = np.diff(beats)
+    assert gaps.min() > 0.42 and gaps.max() < 0.58  # no stumble where the song was cut or repeated
+
+
+def test_audio_fit_length_matches_a_video(call):
+    r = call("audio_fit_length", input="inputs/music.wav", video="inputs/clip1.mp4")
+    assert abs(r["info"]["duration"] - 4.0) < 0.1
+    import pytest
+
+    with pytest.raises(Exception, match="duration"):
+        call("audio_fit_length", input="inputs/music.wav")

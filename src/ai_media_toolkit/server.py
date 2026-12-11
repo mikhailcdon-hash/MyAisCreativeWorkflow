@@ -1065,6 +1065,24 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return done("audio_cut", {"remove": remove}, [src], [out])
 
     @mcp.tool()
+    def audio_fit_length(input: str, duration: Optional[float] = None, video: Optional[str] = None,
+                         output: Optional[str] = None) -> dict[str, Any]:
+        """Remix a song to an exact length (like Audition's Remix): whole bars are cut from, or repeated in, the
+        middle on the beat, and a tiny tempo nudge lands the real ending exactly on time. Give duration in
+        seconds, or video to match that video's length. Falls back to a trim with fade-out for music without a
+        steady beat."""
+        from . import video_smart as VS
+
+        src = res(input)
+        if video:
+            duration = float(probe(res(video)).get("duration") or 0)
+        if not duration:
+            raise MediaError("Give duration (seconds) or a video to match.")
+        out = ws.output_path(output, stem=src.name, op=f"{duration:g}s", ext=src.suffix if src.suffix in (".wav", ".mp3", ".m4a", ".flac", ".ogg") else ".wav", inputs=[src])
+        info = VS.fit_music(src, out, float(duration))
+        return done("audio_fit_length", {"duration": duration}, [src], [out], **info)
+
+    @mcp.tool()
     def audio_spectrogram(input: str, width: int = 1600, height: int = 600) -> Any:
         """SEE the frequencies over time (spectrogram) to spot hum, hiss, clipping or where sounds are.
         Saves a PNG and returns it as an image."""
