@@ -50,6 +50,7 @@ VOPS = {
     "timecode": {"style": "clock", "anchor": "bottom_right"},
     "progress_bar": {"height": 8},
     "color_ops": {"operations": [{"op": "split_tone", "amount": 0.5}, {"op": "levels", "black_point": 10}], "strength": 0.8},
+    "color_space": {"profile": "dlog", "tone_map": "luminance"},
 }
 
 

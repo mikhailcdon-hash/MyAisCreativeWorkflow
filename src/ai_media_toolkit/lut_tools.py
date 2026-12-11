@@ -212,3 +212,5 @@ def _register() -> None:
 
 
 _register()
+
+from . import colorspace  # noqa: E402,F401  (registers color_space)

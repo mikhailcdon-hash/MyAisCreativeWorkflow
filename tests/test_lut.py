@@ -88,3 +88,62 @@ def test_lut_and_reframe_with_awkward_file_names(call, tmp_path):
     shutil.copy(call("media_probe", path="inputs/clip1.mp4")["path"], clip)
     r = call("video_edit", input=str(clip), end=1.0, operations=[{"op": "lut", "path": str(lut)}])
     assert r["info"]["duration"] > 0.5
+
+
+def _log_chart(path, cv_grey):
+    """A flat 'log' test chart: a grey ramp around the profile's mid-grey code value plus a saturated patch."""
+    ramp = np.linspace(0.1, 0.75, 64, dtype=np.float32)
+    arr = np.tile(ramp[None, :, None], (48, 1, 3))
+    arr[:16, :16] = cv_grey
+    arr[32:, 48:] = [cv_grey + 0.08, cv_grey, cv_grey - 0.05]
+    Image.fromarray((arr * 255).round().astype(np.uint8)).save(path)
+
+
+@pytest.mark.parametrize("profile,cv", [("slog3", 0.411), ("sony", 0.411), ("logc3", 0.391), ("vlog", 0.423),
+                                        ("clog3", 0.343), ("apple_log", 0.488), ("dlog", 0.399)])
+def test_color_space_log_to_rec709(call, ws, profile, cv):
+    src = ws.project_dir / "inputs" / "log_chart.png"
+    _log_chart(src, cv)
+    out = out_path(call("image_edit", input="inputs/log_chart.png",
+                        operations=[{"op": "color_space", "profile": profile}], format="png"))
+    a = np.asarray(Image.open(src).convert("RGB"), np.float32)
+    b = np.asarray(Image.open(out).convert("RGB"), np.float32)
+    grey = b[:16, :16].mean((0, 1))
+    assert np.all(np.abs(grey - 116) < 12), grey  # 18% grey lands at normal video mid-grey
+    assert np.abs(grey[0] - grey[2]) < 4  # and stays neutral
+    assert b[:, :, 0].std() > a[:, :, 0].std() * 1.3  # flat log picture gets its contrast back
+    warm = b[36:, 52:].mean((0, 1))
+    assert warm[0] > warm[2] + 20  # colour comes back too (gamut is widened out of log)
+
+
+def test_color_space_options_errors_and_lut_export(call, ws):
+    _log_chart(ws.project_dir / "inputs" / "log_chart.png", 0.411)
+    base = {"op": "color_space", "profile": "slog3"}
+    outs = {}
+    for name, extra in [("plain", {}), ("bright", {"exposure": 1}), ("mono", {"saturation": 0}),
+                        ("half", {"strength": 0.5}), ("clip", {"tone_map": "none"}), ("lum", {"tone_map": "luminance"})]:
+        p = out_path(call("image_edit", input="inputs/log_chart.png", operations=[{**base, **extra}], format="png"))
+        outs[name] = np.asarray(Image.open(p).convert("RGB"), np.float32)
+    assert outs["bright"].mean() > outs["plain"].mean() + 15
+    assert np.abs(outs["mono"][..., 0] - outs["mono"][..., 2]).max() < 3
+    src = np.asarray(Image.open(ws.project_dir / "inputs" / "log_chart.png").convert("RGB"), np.float32)
+    assert np.abs(outs["half"] - (src + outs["plain"]) / 2).mean() < 3
+    for bad, msg in [({"profile": "red_log"}, "slog3"), ({"tone_map": "hard"}, "tone_map"),
+                     ({"exposure": 9}, "stops"), ({"saturation": 5}, "saturation")]:
+        with pytest.raises(Exception, match=msg):
+            call("image_edit", input="inputs/log_chart.png", operations=[{**base, **bad}])
+    cube = out_path(call("lut_create", operations=[{"op": "color_space", "profile": "logc3"}], size=33))
+    via = out_path(call("image_edit", input="inputs/log_chart.png", operations=[{"op": "lut", "path": str(cube)}],
+                        format="png"))
+    direct = out_path(call("image_edit", input="inputs/log_chart.png",
+                           operations=[{"op": "color_space", "profile": "logc3"}], format="png"))
+    assert np.abs(np.asarray(Image.open(via), np.float32) - np.asarray(Image.open(direct), np.float32)).mean() < 2
+
+
+def test_color_space_on_video_and_in_grade(call, ws):
+    r = call("video_edit", input="inputs/clip1.mp4", operations=[{"op": "color_space", "profile": "vlog"}])
+    assert r["info"]["duration"] > 1
+    r2 = call("video_grade", input="inputs/clip1.mp4", end=1,
+              nodes=[{"name": "cst", "operations": [{"op": "color_space", "profile": "vlog"}]},
+                     {"name": "look", "operations": [{"op": "adjust", "saturation": 0.2}]}])
+    assert r2["info"]["duration"] > 0.5
