@@ -120,3 +120,18 @@ def test_output_folders_stay_in_the_workspace(call):
     import os
 
     assert not os.path.exists("/tmp/escape_folder_test")
+
+
+def test_parallel_calls_keep_their_own_temp_files(call, ws):
+    from concurrent.futures import ThreadPoolExecutor
+
+    # audiograms and LUT colour matching both lean on temp files; run several at once
+    jobs = [("video_audiogram", {"audio": "inputs/voice.wav", "style": "wave", "width": 320, "height": 320}),
+            ("color_match", {"input": "inputs/clip1.mp4", "reference": "inputs/photo.jpg"}),
+            ("video_audiogram", {"audio": "inputs/voice.wav", "style": "bars", "width": 320, "height": 320}),
+            ("color_match", {"input": "inputs/clip2.mp4", "reference": "inputs/photo.jpg"})]
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda j: call(j[0], **j[1]), jobs))
+    assert all(r["ok"] for r in results)
+    tmp = ws.project_dir / "tmp"
+    assert not tmp.exists() or not any(tmp.iterdir())  # every call cleaned up after itself

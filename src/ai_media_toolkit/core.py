@@ -9,6 +9,7 @@ Design rules (AI-first):
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -77,9 +78,31 @@ class Workspace:
 
     @property
     def tmp_dir(self) -> Path:
+        """Scratch space. Each tool call gets its own sub-folder (see call_scope), so calls running at the same
+        time never delete each other's temporary files."""
         d = self.project_dir / "tmp"
+        sub = _CALL_TMP.get()
+        if sub:
+            d = d / sub
         d.mkdir(parents=True, exist_ok=True)
         return d
+
+    def call_scope(self):
+        """Context manager for one tool call: a private tmp folder, removed afterwards."""
+        ws = self
+
+        class _Scope:
+            def __enter__(self_inner):
+                self_inner.token = _CALL_TMP.set(f"call-{os.getpid()}-{time.time_ns()}-{threading.get_ident()}")
+                self_inner.dir = ws.project_dir / "tmp" / _CALL_TMP.get()
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                shutil.rmtree(self_inner.dir, ignore_errors=True)
+                _CALL_TMP.reset(self_inner.token)
+                return False
+
+        return _Scope()
 
     def _ensure_project(self, name: str) -> Path:
         d = self.root / "projects" / name
@@ -179,8 +202,19 @@ class Workspace:
         stamp = f"{time.time_ns()}"
         return self.tmp_dir / f"tmp-{stamp}{suffix}"
 
-    def clean_tmp(self) -> None:
-        shutil.rmtree(self.project_dir / "tmp", ignore_errors=True)
+    def clean_tmp(self, older_than: float = 6 * 3600) -> None:
+        """Remove scratch files left by earlier runs that crashed. Only old ones, because another server sharing
+        this workspace may be working right now."""
+        d = self.project_dir / "tmp"
+        if not d.exists():
+            return
+        cutoff = time.time() - older_than
+        for p in d.iterdir():
+            try:
+                if p.stat().st_mtime < cutoff:
+                    shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     # ---- history
     def log(self, tool: str, params: dict[str, Any], inputs: list[Path], outputs: list[Path]) -> None:
@@ -248,6 +282,9 @@ def kind_of(p: Path) -> str:
 class Tools:
     ffmpeg: str | None
     ffprobe: str | None
+
+
+_CALL_TMP: contextvars.ContextVar[str] = contextvars.ContextVar("ai_media_call_tmp", default="")
 
 
 def find_tools() -> Tools:

@@ -51,6 +51,7 @@ Every tool writes a NEW file (inputs are never changed) and logs to the project'
 
 def build_server(workspace: Optional[Workspace] = None) -> Any:
     ws = workspace or Workspace()
+    ws.clean_tmp()
     mcp = _Server("ai-media-toolkit", instructions=INSTRUCTIONS)
     _register = mcp.tool
 
@@ -58,14 +59,13 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         def deco(fn):
             @functools.wraps(fn)
             def wrapper(*args, **kwargs):
-                try:
-                    return fn(*args, **kwargs)
-                except MediaError:
-                    raise
-                except Exception as e:  # surface a readable message to the AI instead of a hidden crash
-                    raise MediaError(f"{type(e).__name__}: {e}") from e
-                finally:
-                    ws.clean_tmp()
+                with ws.call_scope():
+                    try:
+                        return fn(*args, **kwargs)
+                    except MediaError:
+                        raise
+                    except Exception as e:  # surface a readable message to the AI instead of a hidden crash
+                        raise MediaError(f"{type(e).__name__}: {e}") from e
             return _register()(wrapper)
         return deco
 
