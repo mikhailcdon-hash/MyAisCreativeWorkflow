@@ -996,3 +996,6 @@ def palette_swatch(colors: list[dict[str, Any]], w: int = 600, h: int = 120) -> 
         d.rectangle((int(x), 0, int(x + cw), h), fill=tuple(c["rgb"]))
         x += cw
     return im
+
+
+from . import inpaint  # noqa: E402,F401  (registers content_aware_fill)

@@ -109,3 +109,43 @@ def test_mask_errors(call, ws):
     with pytest.raises(Exception, match="sensitivity"):
         call("image_edit", input="inputs/product.png",
              operations=[{"op": "selective", "mask": {"kind": "sky", "sensitivity": 3}, "operations": []}])
+
+
+def _bricks():
+    rng = np.random.default_rng(0)
+    yy, xx = np.mgrid[0:240, 0:320]
+    img = np.zeros((240, 320, 3), np.float32)
+    img[:] = [0.6, 0.3, 0.2]
+    mortar = ((yy % 20) < 3) | (((xx + 10 * ((yy // 20) % 2)) % 40) < 3)
+    img[mortar] = [0.85, 0.85, 0.8]
+    img += rng.normal(0, 0.03, img.shape)
+    img[:70] = [0.4, 0.6, 0.95]
+    return np.clip(img, 0, 1).astype(np.float32)
+
+
+def test_content_aware_fill_rebuilds_texture(call, ws):
+    from ai_media_toolkit import inpaint as IP
+
+    img = _bricks()
+    hole = np.zeros(img.shape[:2], bool)
+    hole[50:130, 120:200] = True
+    out = IP.fill_region(img * ~hole[..., None], hole, quality="fast")
+    assert np.abs(out[hole] - img[hole]).mean() < 0.06  # close to what was really there
+    assert out[hole].std(0).mean() > img[hole].std(0).mean() * 0.8  # real texture, not a smooth smear
+    assert np.array_equal(out[~hole], (img * ~hole[..., None])[~hole])  # the rest is untouched
+    # through the tool: a red ball painted on the wall disappears
+    pic = img.copy()
+    yy, xx = np.mgrid[0:240, 0:320]
+    ball = (xx - 200) ** 2 + (yy - 160) ** 2 < 30 ** 2
+    pic[ball] = [0.1, 0.1, 0.9]
+    _save(pic, ws.project_dir / "inputs" / "wall.png")
+    r = call("image_edit", input="inputs/wall.png", format="png", operations=[
+        {"op": "content_aware_fill", "mask": {"kind": "color", "color": "#1a1ae6", "tolerance": 0.15}, "grow": 3}])
+    a = np.asarray(Image.open(out_path(r)).convert("RGB"), np.float32) / 255
+    assert a[ball][:, 2].mean() < 0.4  # no blue left
+    assert np.abs(a[ball] - img[ball]).mean() < 0.08
+    with pytest.raises(Exception, match="regions"):
+        call("image_edit", input="inputs/wall.png", operations=[{"op": "content_aware_fill"}])
+    with pytest.raises(Exception, match="whole picture"):
+        call("image_edit", input="inputs/wall.png",
+             operations=[{"op": "content_aware_fill", "regions": [{"x": 0, "y": 0, "width": "100%", "height": "100%"}]}])

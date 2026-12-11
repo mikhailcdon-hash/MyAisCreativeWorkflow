@@ -65,6 +65,7 @@ OPS = {
     "bloom": {"threshold": 0.6, "amount": 1.2},
     "halftone": {"cell": 8},
     "color_space": {"profile": "slog3", "exposure": -0.5},
+    "content_aware_fill": {"regions": [{"x": 875, "y": 225, "radius": 40}], "quality": "fast"},
 }
 
 

@@ -43,7 +43,8 @@ replace_color, color_match (copy the look of another photo), dehaze, filter (loo
 **masks and selective edits** (`selective` applies any edits only inside a rectangle, ellipse, gradient, brightness,
 colour or image mask, feathered, or an automatic **subject** or **sky** selection like Lightroom's Select
 Subject and Select Sky, with edges snapped to hair and branches; the same masks work as windows in `video_grade`); blur (gaussian, box, motion, tilt-shift), sharpen, denoise, heal (remove
-spots and small objects), redact (blur, pixelate or black-box faces/plates), vignette, grain, bloom, pixelate,
+spots and small objects), content_aware_fill (remove bigger objects and rebuild the area from real texture
+around it, like Photoshop's Content-Aware Fill), redact (blur, pixelate or black-box faces/plates), vignette, grain, bloom, pixelate,
 halftone, threshold, glitch, stylize; text (auto-fits the frame), shape, gradient, overlay (blend modes),
 watermark (single or tiled), border, drop_shadow, outline, chroma_key, opacity, remove_background, mask_to_alpha.
 
