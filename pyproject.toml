@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 ai = ["rembg[cpu]>=2.0.50"]
+transcribe = ["faster-whisper>=1.0"]
 dev = ["pytest>=7"]
 
 [project.scripts]

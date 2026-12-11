@@ -852,6 +852,89 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return done("video_audiogram", {"style": style}, [a] + ([img] if img else []), [out])
 
     @mcp.tool()
+    def audio_transcribe(input: str, model: str = "small", language: Optional[str] = None,
+                         max_words_per_caption: int = 7) -> dict[str, Any]:
+        """Speech to text with timings for every word (audio or video). Saves an .srt captions file and a
+        .json with word timings to outputs/. model: tiny (fastest) / base / small (good default) / medium /
+        large-v3 (best). language like 'en' (auto-detected if omitted). Needs the optional transcribe extra;
+        the model downloads once on first use. Use the words to find where things are said, cut with
+        video_cut, or make captions."""
+        import json as _json
+
+        from . import speech as S
+
+        src = res(input)
+        r = S.transcribe(src, model=model, language=language)
+        cues = S.caption_cues(r, max_words=max_words_per_caption)
+        srt = ws.output_path(None, stem=src.name, op="transcript", ext=".srt", inputs=[src])
+        srt.write_text(V.to_srt(cues), encoding="utf-8")
+        js = srt.with_suffix(".json")
+        js.write_text(_json.dumps(r, indent=1), encoding="utf-8")
+        done("audio_transcribe", {"model": model}, [src], [srt, js])
+        return {"ok": True, "language": r["language"], "text": r["text"][:20000], "segments": r["segments"][:400],
+                "srt": str(srt), "words_json": str(js), "word_count": len(r["words"])}
+
+    @mcp.tool()
+    def video_auto_captions(input: str, style: str = "pop", model: str = "small", language: Optional[str] = None,
+                            words_per_line: int = 3, highlight: Any = "#ffd93d", size: int = 86, y: Any = "78%",
+                            font: Optional[str] = None, uppercase: bool = True,
+                            output: Optional[str] = None) -> dict[str, Any]:
+        """Transcribe the speech and burn captions in. style 'pop' = TikTok/Reels style, a few words at a time
+        with the spoken word highlighted; 'subtitles' = classic lines at the bottom (faster). Also saves the
+        .srt. Needs the optional transcribe extra (see audio_transcribe)."""
+        from . import motion_extra as MXX  # noqa: F401
+        from . import speech as S
+
+        src = res(input)
+        info = probe(src)
+        if info.get("kind") != "video":
+            raise MediaError(f"{src.name} is not a video")
+        r = S.transcribe(src, model=model, language=language)
+        if not r["words"] and not r["segments"]:
+            raise MediaError("No speech found")
+        out = ws.output_path(output, stem=src.name, op="captioned", ext=".mp4", inputs=[src])
+        cues = S.caption_cues(r)
+        if style == "subtitles" or not r["words"]:
+            V.subtitles(src, out, cues, ws.tmp_file, res, burn=True,
+                        style={"size": max(16, int(size * 0.6 * min(int(info.get("width") or 1920), int(info.get("height") or 1080)) / 1080)), **({"font": font} if font else {})})
+        elif style == "pop":
+            W, H = int(info.get("width") or 1920), int(info.get("height") or 1080)
+            scene = M.template("word_captions", {"words": r["words"], "video": str(src), "width": W, "height": H,
+                                                 "duration": float(info.get("duration") or 0),
+                                                 "words_per_line": words_per_line, "highlight": highlight,
+                                                 "size": size, "y": y, "font": font,
+                                                 "uppercase": uppercase})
+            scene["fps"] = float(info.get("fps") or 30)
+            scene["background"] = {"video": str(src)}
+            if info.get("has_audio"):
+                scene["audio"] = {"path": str(src), "fade_out": 0}
+            M.render(scene, out, res, ws.tmp_file)
+        else:
+            raise MediaError("style must be pop or subtitles")
+        srt = out.with_suffix(".srt")
+        srt.write_text(V.to_srt(cues), encoding="utf-8")
+        return done("video_auto_captions", {"style": style, "model": model}, [src], [out], srt=str(srt),
+                    transcript=r["text"][:4000])
+
+    @mcp.tool()
+    def audio_speak(text: str, voice: Optional[str] = None, rate: float = 1.0, format: str = "wav",
+                    output: Optional[str] = None) -> dict[str, Any]:
+        """Text to speech with the computer's own built-in voices (macOS 'say', Linux espeak-ng, Windows
+        voices): quick voiceovers and scratch narration, no internet. rate 1 = normal. audio_voices lists voices."""
+        from . import speech as S
+
+        out = ws.output_path(output, stem="speech", op="tts", ext="." + format.lstrip("."))
+        S.speak(text, out, ws.tmp_file, voice=voice, rate=rate)
+        return done("audio_speak", {"voice": voice, "rate": rate, "chars": len(text)}, [], [out])
+
+    @mcp.tool()
+    def audio_voices() -> dict[str, Any]:
+        """List the text-to-speech voices available on this computer (for audio_speak)."""
+        from . import speech as S
+
+        return {"engine": S.tts_engine(), "voices": S.list_voices()[:300]}
+
+    @mcp.tool()
     def timeline_render(timeline: dict[str, Any], output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
         """Render a full edit from one JSON timeline (like a video editor's timeline):
         {width, height, fps, fit, clips:[{path, start, end, duration (images), operations, transition,

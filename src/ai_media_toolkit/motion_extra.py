@@ -629,7 +629,11 @@ def _parse_srt_words(text: str) -> list[tuple[float, float, str]]:
 def t_word_captions(p: dict[str, Any]) -> dict[str, Any]:
     """TikTok-style captions: a few words at a time, the spoken word highlighted."""
     base, style, accent, dur, font, s, W, H = _ctx(p)
-    if p.get("srt"):
+    if p.get("words"):
+        words = [(float(w["start"]), float(w["end"]), str(w["word"])) for w in p["words"] if str(w.get("word", "")).strip()]
+        if not words:
+            raise MediaError("words list is empty")
+    elif p.get("srt"):
         srt_path = p["srt"]
         resolver = p.get("_resolve")
         txt = (resolver(srt_path) if resolver else __import__("pathlib").Path(srt_path)).read_text(encoding="utf-8", errors="replace")

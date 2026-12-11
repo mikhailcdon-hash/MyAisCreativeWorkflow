@@ -471,7 +471,8 @@ def render(scene: dict[str, Any], out: Path, resolve, tmp, *, crf: int = 18) -> 
         a = scene["audio"]
         apath = resolve(a if isinstance(a, str) else a["path"])
         vol = 1.0 if isinstance(a, str) else float(a.get("volume", 1.0))
-        add_audio(target, apath, out, mode="replace", audio_volume=vol, fade_out=0.5)
+        fade = 0.5 if isinstance(a, str) else float(a.get("fade_out", 0.5))
+        add_audio(target, apath, out, mode="replace", audio_volume=vol, fade_out=fade)
     return out
 
 
