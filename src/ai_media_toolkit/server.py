@@ -769,6 +769,88 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         V.green_screen(fg, bg, out, color=color, similarity=similarity, blend=blend)
         return done("video_green_screen", {"color": color, "similarity": similarity}, [fg, bg], [out])
 
+    def expand(patterns: list[str]) -> list[Path]:
+        paths: list[Path] = []
+        for pat in patterns:
+            hits = sorted(glob.glob(str(ws.project_dir / pat))) if any(c in pat for c in "*?[") else []
+            paths += [Path(h) for h in hits] if hits else [res(pat)]
+        return paths
+
+    def rel(p: Path) -> str:
+        try:
+            return str(p.relative_to(ws.project_dir))
+        except ValueError:
+            return str(p)
+
+    @mcp.tool()
+    def video_jump_cut(input: str, silence_db: float = -35, min_silence: float = 0.4, padding: float = 0.12,
+                       output: Optional[str] = None) -> dict[str, Any]:
+        """Remove the pauses from talking-head / podcast / tutorial footage (automatic jump cuts). A pause is
+        audio quieter than silence_db (try -30 for noisy rooms, -45 for very quiet ones) for at least min_silence
+        seconds; padding keeps a little breathing room either side so words aren't clipped."""
+        from . import video_smart as VS
+
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="jumpcut", ext=".mp4", inputs=[src])
+        meta = VS.jump_cut(src, out, silence_db=silence_db, min_silence=min_silence, padding=padding)
+        return done("video_jump_cut", {"silence_db": silence_db, "min_silence": min_silence}, [src], [out], **meta)
+
+    @mcp.tool()
+    def video_cut(input: str, remove: list[list[float]], output: Optional[str] = None) -> dict[str, Any]:
+        """Cut sections out of a video and join the rest, e.g. remove=[[12.5, 14], [60, 75.2]] (seconds).
+        Video and sound stay in sync. To keep just one part instead, use video_trim."""
+        from . import video_smart as VS
+
+        src = res(input)
+        dur = float(probe(src).get("duration") or 0)
+        keep = VS.keep_segments_from_removals(dur, remove)
+        out = ws.output_path(output, stem=src.name, op="cut", ext=".mp4", inputs=[src])
+        VS.keep_only(src, out, keep)
+        return done("video_cut", {"remove": remove}, [src], [out])
+
+    @mcp.tool()
+    def video_montage(clips: list[str], music: str, beats_per_cut: int = 2, duration: Optional[float] = None,
+                      width: int = 1920, height: int = 1080, fps: float = 30, transition: str = "none",
+                      keep_clip_audio: bool = False, render: bool = True, output: Optional[str] = None) -> dict[str, Any]:
+        """Auto-edit a montage that cuts on the music's beat: give clips/photos (glob patterns like
+        'inputs/*.mp4' allowed) and a music track. beats_per_cut 1 = fast, 2 = normal, 4 = slow. Use
+        width=1080,height=1920 for vertical. Returns the timeline JSON it built (tweak it and call
+        timeline_render to adjust) and the rendered video."""
+        from . import video_smart as VS
+
+        paths = expand(clips)
+        if not paths:
+            raise MediaError("No clips matched")
+        m = res(music)
+        spec, meta = VS.montage_timeline(paths, m, beats_per_cut=max(1, beats_per_cut), duration=duration, width=width,
+                                         height=height, fps=fps, transition=transition, keep_clip_audio=keep_clip_audio)
+        for c in spec["clips"]:
+            c["path"] = rel(Path(c["path"]))
+        spec["audio"][0]["path"] = rel(m)
+        result: dict[str, Any] = {"timeline": spec, **meta}
+        if render:
+            out = ws.output_path(output, stem="montage", op="render", ext=".mp4")
+            T.render_timeline(spec, out, res, ws.tmp_file)
+            result.update(done("video_montage", {"clips": clips, "music": music}, paths + [m], [out]))
+        return result
+
+    @mcp.tool()
+    def video_audiogram(audio: str, image: Optional[str] = None, title: Optional[str] = None,
+                        subtitle: Optional[str] = None, style: str = "wave", width: int = 1080, height: int = 1080,
+                        color: Any = "#4fc3f7", background: Any = None, font: Optional[str] = None,
+                        output: Optional[str] = None) -> dict[str, Any]:
+        """Turn audio (podcast clip, song, voice note) into a shareable video with a moving visualiser:
+        style wave | bars | line | spectrum, optional cover image (also used, blurred, as the background),
+        title and subtitle. background: colour or gradient list when no image. 1080x1920 for Stories/TikTok."""
+        from . import video_smart as VS
+
+        a = res(audio)
+        img = res(image) if image else None
+        out = ws.output_path(output, stem=a.name, op="audiogram", ext=".mp4", inputs=[a])
+        VS.audiogram(a, out, ws.tmp_file, image=img, title=title, subtitle=subtitle, style=style, width=width,
+                     height=height, color=color, background=background, font=font)
+        return done("video_audiogram", {"style": style}, [a] + ([img] if img else []), [out])
+
     @mcp.tool()
     def timeline_render(timeline: dict[str, Any], output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
         """Render a full edit from one JSON timeline (like a video editor's timeline):
