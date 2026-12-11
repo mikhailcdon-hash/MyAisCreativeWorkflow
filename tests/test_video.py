@@ -47,6 +47,7 @@ VOPS = {
     "redact": {"regions": [{"x": 100, "y": 80, "width": 160, "height": 120, "start": 1, "end": 3}], "style": "pixelate"},
     "timecode": {"style": "clock", "anchor": "bottom_right"},
     "progress_bar": {"height": 8},
+    "color_ops": {"operations": [{"op": "split_tone", "amount": 0.5}, {"op": "levels", "black_point": 10}], "strength": 0.8},
 }
 
 

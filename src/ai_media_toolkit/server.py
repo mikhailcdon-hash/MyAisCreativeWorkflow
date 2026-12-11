@@ -534,7 +534,8 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                    preset: str = "medium") -> dict[str, Any]:
         """Edit a video with a pipeline of operations, rendered in one pass. Optional start/end trims first.
         Ops: crop (incl. aspect '9:16'), resize, rotate, flip, adjust, color_balance, filter (looks), curves,
-        lut, blur, sharpen, denoise, vignette, grain, pixelate, stabilize (two-pass vidstab when available), fade,
+        lut, color_ops (any photo colour ops, baked into a LUT), blur, sharpen, denoise, vignette, grain, pixelate,
+        stabilize (two-pass vidstab when available), fade,
         fps, text (styled titles with start/end/fade), overlay (logo/image/video picture-in-picture, optional
         chroma_key), volume, mute, normalize_audio, reframe (16:9 -> 9:16 with blurred fill / smart crop / pad),
         zoom (animated punch-in), shake, mirror, letterbox, hsl, split_tone, white_balance, posterize, glow,
@@ -1086,6 +1087,70 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         out = ws.output_path(output, stem=src.name, op="waveform", ext=".png", inputs=[src])
         A.waveform(src, out, width, height, color)
         return done("audio_waveform", {}, [src], [out])
+
+    # ================================================================ colour (LUTs)
+
+    @mcp.tool()
+    def lut_create(operations: list[dict[str, Any]], size: int = 33, output: Optional[str] = None) -> dict[str, Any]:
+        """Bake a colour look into a .cube LUT that works in Premiere, Resolve, Final Cut, OBS, phones and in
+        image_edit / video_edit ({op: 'lut', path}). operations = photo colour ops (adjust, curves, levels, filter,
+        hsl, split_tone, channel_mixer, gradient_map, white_balance with fixed values...). Ops that look at
+        neighbours or position (blur, vignette, grain, crop) are refused. size 17/33/65."""
+        from . import lut_tools as L
+
+        out = ws.output_path(output, stem="look", op="lut", ext=".cube")
+        L.write_cube(L.lut_from_ops(operations, res, size), out)
+        return done("lut_create", {"operations": operations, "size": size}, [], [out])
+
+    @mcp.tool()
+    def lut_from_example(before: str, after: str, size: int = 33, output: Optional[str] = None) -> dict[str, Any]:
+        """Learn a .cube LUT from two versions of the same photo or video frame: the original and a colour-graded
+        copy (same framing, e.g. edited in another app). Then apply that grade anywhere with {op: 'lut', path}."""
+        from . import lut_tools as L
+        import numpy as np
+
+        b, a = res(before), res(after)
+        with Image.open(b) as ib, Image.open(a) as ia:
+            ib, ia = ib.convert("RGB"), ia.convert("RGB")
+            if ib.size != ia.size:
+                ia = ia.resize(ib.size, Image.LANCZOS)
+            ib.thumbnail((800, 800))
+            ia = ia.resize(ib.size, Image.LANCZOS)
+            arr_b = np.asarray(ib, np.float32) / 255.0
+            arr_a = np.asarray(ia, np.float32) / 255.0
+        out = ws.output_path(output, stem=b.name, op="lut", ext=".cube", inputs=[b, a])
+        L.write_cube(L.lut_from_example(arr_b, arr_a, size), out)
+        return done("lut_from_example", {"size": size}, [b, a], [out])
+
+    @mcp.tool()
+    def color_match(input: str, reference: str, strength: float = 0.8, match_contrast: bool = True,
+                    save_lut: bool = False, output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
+        """Make a photo or video take on the colours of a reference photo or video (shot matching: same warmth,
+        tint, brightness and contrast). For videos, frames are sampled across both clips. strength 0-1.
+        match_contrast=false keeps the shot's own contrast. save_lut=true also saves the grade as a .cube."""
+        from . import lut_tools as L
+
+        src, ref = res(input), res(reference)
+        lut = L.color_match_lut(L.sample_pixels(src, ws.tmp_file), L.sample_pixels(ref, ws.tmp_file),
+                                33, strength, match_contrast)
+        outs = []
+        if kind_of(src) == "image":
+            out = ws.output_path(output, stem=src.name, op="matched", ext=src.suffix or ".png", inputs=[src, ref])
+            L.apply_lut_to_image(src, lut, out)
+            outs.append(out)
+            cube = ws.tmp_file(".cube")
+            L.write_cube(lut, cube)
+        else:
+            out = ws.output_path(output, stem=src.name, op="matched", ext=".mp4", inputs=[src, ref])
+            cube = L.write_cube(lut, ws.tmp_file(".cube"))
+            L.apply_lut_to_video(src, cube, out, res, ws.tmp_file, crf=quality)
+            outs.append(out)
+        if save_lut:
+            keep = ws.output_path(None, stem=src.name, op="match", ext=".cube", inputs=[src])
+            shutil.copyfile(cube, keep)
+            outs.append(keep)
+        return done("color_match", {"reference": reference, "strength": strength,
+                                    "match_contrast": match_contrast}, [src, ref], outs)
 
     # ================================================================ motion graphics
 

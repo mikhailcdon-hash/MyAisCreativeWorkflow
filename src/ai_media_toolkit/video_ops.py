@@ -932,6 +932,7 @@ def timeline_json_schema_hint() -> str:
 
 
 from . import video_extra  # noqa: E402,F401  (registers more ops)
+from . import lut_tools  # noqa: E402,F401  (registers color_ops)
 
 
 def _unknown_video(name):
