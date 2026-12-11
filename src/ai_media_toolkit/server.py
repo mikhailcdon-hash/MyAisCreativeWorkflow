@@ -933,10 +933,23 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
     @mcp.tool()
     def video_export(input: str, format: str = "mp4", width: Optional[int] = None, fps: Optional[float] = None,
                      quality: int = 20, start: Optional[float] = None, duration: Optional[float] = None,
-                     output: Optional[str] = None) -> dict[str, Any]:
+                     output: Optional[str] = None, codec: Optional[str] = None) -> dict[str, Any]:
         """Convert/compress for delivery: mp4 (H.264), webm (VP9), mov, mkv, or gif (high-quality palette).
-        width scales (keeps ratio). quality is CRF (lower = bigger/better)."""
+        codec picks a delivery or mastering codec, like Premiere's or Resolve's render presets: h264, h265,
+        h265_10bit, av1, vp9, prores_proxy, prores_lt, prores_422, prores_hq, prores_4444 (keeps transparency),
+        prores_4444xq, dnxhr_lb, dnxhr_sq, dnxhr_hq, dnxhr_hqx, dnxhr_444, ffv1 (lossless archive). The file
+        extension follows the codec when the format doesn't fit (ProRes and DNxHR go in .mov).
+        width scales (keeps ratio). quality is CRF (lower = bigger/better) for h264/h265/av1/vp9."""
         src = res(input)
+        if codec:
+            key = V.resolve_codec(codec)
+            ext = V.codec_container(key, "." + format.lower().lstrip("."))
+            if output and Path(output).suffix:
+                ext = V.codec_container(key, Path(output).suffix.lower())
+                output = str(Path(output).with_suffix(ext))
+            out = ws.output_path(output, stem=src.name, op=key, ext=ext, inputs=[src])
+            V.export_codec(src, out, key, width=width, fps=fps, crf=quality, start=start, duration=duration)
+            return done("video_export", {"codec": key, "width": width}, [src], [out], codec=key)
         out = ws.output_path(output, stem=src.name, op="export", ext="." + format.lstrip("."), inputs=[src])
         V.export(src, out, width=width, fps=fps, crf=quality, start=start, duration=duration)
         return done("video_export", {"format": format, "width": width}, [src], [out])

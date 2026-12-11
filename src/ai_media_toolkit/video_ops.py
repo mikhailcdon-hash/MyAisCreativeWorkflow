@@ -799,6 +799,116 @@ def export(src: Path, out: Path, *, width: Optional[int] = None, fps: Optional[f
     return out
 
 
+# Delivery and mastering codecs: name -> (default container, video args, audio args, description)
+CODECS: dict[str, tuple[str, list[str], list[str], str]] = {
+    "h264": (".mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p"], ["-c:a", "aac", "-b:a", "192k"],
+             "H.264, plays everywhere (default)"),
+    "h265": (".mp4", ["-c:v", "libx265", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"], ["-c:a", "aac", "-b:a", "192k"],
+             "H.265/HEVC, about half the size of H.264 at the same quality; plays on Apple devices"),
+    "h265_10bit": (".mp4", ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"],
+                   ["-c:a", "aac", "-b:a", "192k"], "10-bit HEVC: smoother gradients, good for graded footage"),
+    "av1": (".mp4", ["-c:v", "libsvtav1", "-pix_fmt", "yuv420p10le"], ["-c:a", "libopus", "-b:a", "160k"],
+            "AV1, smallest files for the web (YouTube, browsers); slow to encode"),
+    "vp9": (".webm", ["-c:v", "libvpx-vp9", "-b:v", "0", "-row-mt", "1"], ["-c:a", "libopus", "-b:a", "160k"],
+            "VP9 WebM for browsers"),
+    "prores_proxy": (".mov", ["-c:v", "prores_ks", "-profile:v", "0", "-pix_fmt", "yuv422p10le"],
+                     ["-c:a", "pcm_s24le"], "ProRes 422 Proxy, light editing proxies"),
+    "prores_lt": (".mov", ["-c:v", "prores_ks", "-profile:v", "1", "-pix_fmt", "yuv422p10le"],
+                  ["-c:a", "pcm_s24le"], "ProRes 422 LT"),
+    "prores_422": (".mov", ["-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le"],
+                   ["-c:a", "pcm_s24le"], "ProRes 422, the standard editing/mastering codec"),
+    "prores_hq": (".mov", ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"],
+                  ["-c:a", "pcm_s24le"], "ProRes 422 HQ, high-quality masters"),
+    "prores_4444": (".mov", ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"],
+                    ["-c:a", "pcm_s24le"], "ProRes 4444, keeps transparency"),
+    "prores_4444xq": (".mov", ["-c:v", "prores_ks", "-profile:v", "5", "-pix_fmt", "yuva444p10le"],
+                      ["-c:a", "pcm_s24le"], "ProRes 4444 XQ, highest ProRes quality"),
+    "dnxhr_lb": (".mov", ["-c:v", "dnxhd", "-profile:v", "dnxhr_lb", "-pix_fmt", "yuv422p"],
+                 ["-c:a", "pcm_s24le"], "DNxHR LB (Avid/Resolve proxies)"),
+    "dnxhr_sq": (".mov", ["-c:v", "dnxhd", "-profile:v", "dnxhr_sq", "-pix_fmt", "yuv422p"],
+                 ["-c:a", "pcm_s24le"], "DNxHR SQ"),
+    "dnxhr_hq": (".mov", ["-c:v", "dnxhd", "-profile:v", "dnxhr_hq", "-pix_fmt", "yuv422p"],
+                 ["-c:a", "pcm_s24le"], "DNxHR HQ, edit-friendly master for Avid and Resolve"),
+    "dnxhr_hqx": (".mov", ["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le"],
+                  ["-c:a", "pcm_s24le"], "DNxHR HQX, 10-bit"),
+    "dnxhr_444": (".mov", ["-c:v", "dnxhd", "-profile:v", "dnxhr_444", "-pix_fmt", "yuv444p10le"],
+                  ["-c:a", "pcm_s24le"], "DNxHR 444, 10-bit full colour"),
+    "ffv1": (".mkv", ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slicecrc", "1", "-pix_fmt", "yuv422p10le"],
+             ["-c:a", "flac"], "FFV1 lossless, for archiving"),
+}
+CODEC_ALIASES = {"hevc": "h265", "x265": "h265", "x264": "h264", "avc": "h264", "prores": "prores_422",
+                 "prores422": "prores_422", "prores_hq422": "prores_hq", "dnxhr": "dnxhr_hq", "dnxhd": "dnxhr_hq",
+                 "lossless": "ffv1", "webm": "vp9"}
+CODEC_CONTAINERS = {"h264": {".mp4", ".mov", ".mkv", ".m4v"}, "h265": {".mp4", ".mov", ".mkv"},
+                    "h265_10bit": {".mp4", ".mov", ".mkv"}, "av1": {".mp4", ".mkv", ".webm"}, "vp9": {".webm", ".mkv"},
+                    "ffv1": {".mkv"}}
+
+
+def resolve_codec(name: str) -> str:
+    from .core import ffmpeg_has_encoder
+
+    key = CODEC_ALIASES.get(name.lower().replace("-", "_").replace(" ", "_"), name.lower().replace("-", "_").replace(" ", "_"))
+    if key not in CODECS:
+        raise MediaError(f"Unknown codec {name!r}. Options: " + "; ".join(f"{k} ({v[3]})" for k, v in CODECS.items()))
+    enc = CODECS[key][1][1]
+    if not ffmpeg_has_encoder(enc):
+        alt = {"libsvtav1": "libaom-av1", "libx265": "hevc_videotoolbox"}.get(enc)
+        if not (alt and ffmpeg_has_encoder(alt)):
+            raise MediaError(f"This FFmpeg can't encode {key} (missing the {enc} encoder). Install a full FFmpeg build "
+                             f"(e.g. 'brew install ffmpeg' on a Mac) or pick another codec.")
+    return key
+
+
+def codec_container(key: str, ext: str) -> str:
+    """The container to use for a codec, given the extension asked for."""
+    ok = CODEC_CONTAINERS.get(key, {".mov", ".mxf"} if key.startswith("dnx") else {".mov"})
+    return ext if ext in ok else CODECS[key][0]
+
+
+def codec_args(key: str, *, crf: int, preset: str, audio: bool) -> list[str]:
+    from .core import ffmpeg_has_encoder
+
+    _, vargs, aargs, _ = CODECS[key]
+    vargs = list(vargs)
+    enc = vargs[1]
+    if enc == "libx264":
+        vargs += ["-crf", str(crf), "-preset", preset, "-movflags", "+faststart"]
+    elif enc == "libx265":
+        if ffmpeg_has_encoder("libx265"):
+            vargs += ["-crf", str(crf + 4), "-preset", preset, "-x265-params", "log-level=error", "-movflags", "+faststart"]
+        else:  # macOS hardware encoder
+            vargs[1] = "hevc_videotoolbox"
+            vargs += ["-q:v", str(max(1, min(100, 100 - crf * 2))), "-movflags", "+faststart"]
+    elif enc == "libsvtav1":
+        if ffmpeg_has_encoder("libsvtav1"):
+            vargs += ["-crf", str(min(63, crf + 12)), "-preset", "8", "-movflags", "+faststart"]
+        else:
+            vargs[1] = "libaom-av1"
+            vargs += ["-crf", str(min(63, crf + 12)), "-b:v", "0", "-cpu-used", "6", "-row-mt", "1"]
+    elif enc == "libvpx-vp9":
+        vargs += ["-crf", str(min(63, crf + 13))]
+    return vargs + (aargs if audio else ["-an"])
+
+
+def export_codec(src: Path, out: Path, key: str, *, width: Optional[int] = None, fps: Optional[float] = None,
+                 crf: int = 20, preset: str = "medium", start: Optional[float] = None,
+                 duration: Optional[float] = None) -> Path:
+    info = probe(src)
+    pre = (["-ss", str(start)] if start else []) + ["-i", str(src)] + (["-t", str(duration)] if duration else [])
+    filt = []
+    if width:
+        filt.append(f"scale={even(width)}:-2:flags=lanczos")
+    if fps:
+        filt.append(f"fps={fps}")
+    if key.startswith("dnxhr"):
+        # DNxHR wants even sizes; most tools also expect square pixels
+        filt.append("scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1")
+    args = pre + (["-vf", ",".join(filt)] if filt else [])
+    args += ["-map", "0:v:0"] + (["-map", "0:a:0"] if info.get("has_audio") else [])
+    run_ffmpeg(args + codec_args(key, crf=crf, preset=preset, audio=bool(info.get("has_audio"))) + [str(out)])
+    return out
+
+
 def stack(srcs: list[Path], out: Path, layout: str = "horizontal", height: int = 720, columns: int = 2) -> Path:
     infos = [probe(s) for s in srcs]
     args: list[str] = []

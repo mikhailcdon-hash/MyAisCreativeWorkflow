@@ -241,3 +241,27 @@ def test_video_without_sound(call, tmp_path):
     with pytest.raises(Exception) as e:
         call("video_jump_cut", input=str(src))
     assert "no audio" in str(e.value)
+
+
+@pytest.mark.parametrize("codec,ext,vcodec", [
+    ("h265", ".mp4", "hevc"), ("av1", ".mp4", "av1"), ("prores_hq", ".mov", "prores"),
+    ("prores_4444", ".mov", "prores"), ("dnxhr_hq", ".mov", "dnxhd"), ("ffv1", ".mkv", "ffv1"),
+    ("ProRes", ".mov", "prores"),
+])
+def test_export_codecs(call, codec, ext, vcodec):
+    r = call("video_export", input="inputs/clip1.mp4", codec=codec, duration=1, width=320)
+    p = out_path(r)
+    assert p.suffix == ext
+    import subprocess as sp
+    got = sp.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+                  "-of", "default=nw=1:nk=1", str(p)], capture_output=True, text=True).stdout.strip()
+    assert got == vcodec
+    assert probe(p)["has_audio"]
+
+
+def test_export_codec_errors(call):
+    with pytest.raises(Exception) as e:
+        call("video_export", input="inputs/clip1.mp4", codec="cinepak")
+    assert "prores_422" in str(e.value)
+    r = call("video_export", input="inputs/clip1.mp4", codec="prores_lt", output="master.mp4", duration=0.5)
+    assert out_path(r).suffix == ".mov"

@@ -351,6 +351,24 @@ def ffmpeg_capture(args: list[str], *, timeout: float = 600) -> str:
 _FILTER_CACHE: set[str] | None = None
 
 
+_ENCODER_CACHE: Optional[set[str]] = None
+
+
+def ffmpeg_has_encoder(name: str) -> bool:
+    global _ENCODER_CACHE
+    if _ENCODER_CACHE is None:
+        exe = find_tools().ffmpeg
+        if not exe:
+            return False
+        out = subprocess.run([exe, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+        _ENCODER_CACHE = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and len(parts[0]) == 6:
+                _ENCODER_CACHE.add(parts[1])
+    return name in _ENCODER_CACHE
+
+
 def ffmpeg_has_filter(name: str) -> bool:
     global _FILTER_CACHE
     if _FILTER_CACHE is None:
