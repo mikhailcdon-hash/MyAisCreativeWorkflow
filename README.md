@@ -41,7 +41,8 @@ plain JSON inputs instead of menus and sliders.
 color_balance, white_balance, hsl (per-colour hue/saturation/lightness), split_tone, gradient_map, channel_mixer,
 replace_color, color_match (copy the look of another photo), dehaze, filter (looks), lut (.cube files);
 **masks and selective edits** (`selective` applies any edits only inside a rectangle, ellipse, gradient, brightness,
-colour or image mask, feathered); blur (gaussian, box, motion, tilt-shift), sharpen, denoise, heal (remove
+colour or image mask, feathered, or an automatic **subject** or **sky** selection like Lightroom's Select
+Subject and Select Sky, with edges snapped to hair and branches; the same masks work as windows in `video_grade`); blur (gaussian, box, motion, tilt-shift), sharpen, denoise, heal (remove
 spots and small objects), redact (blur, pixelate or black-box faces/plates), vignette, grain, bloom, pixelate,
 halftone, threshold, glitch, stylize; text (auto-fits the frame), shape, gradient, overlay (blend modes),
 watermark (single or tiled), border, drop_shadow, outline, chroma_key, opacity, remove_background, mask_to_alpha.
@@ -211,6 +212,9 @@ voices are tested with stand-ins, because the test machine has neither a speech 
   fine for drafts and scratch narration but aren't studio quality.
 - Pop-up captions and motion graphics are drawn frame by frame, so a long video takes a few minutes.
 - AI background removal needs the optional `[ai]` install; the built-in fallback works best on plain backgrounds.
+- The automatic subject and sky masks work from colour and contrast unless `rembg` is installed or you point
+  `model` (or `AI_MEDIA_SUBJECT_MODEL`) at a salient-object ONNX model you already have. Without one, busy
+  scenes and people in front of similar colours are hit and miss. Nothing is downloaded for you.
 - Reversing a video loads it into memory, so it is limited to clips under 2 minutes.
 - Big renders take as long as FFmpeg takes; calls wait until the file is written.
 

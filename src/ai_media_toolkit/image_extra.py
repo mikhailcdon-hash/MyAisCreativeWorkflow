@@ -43,10 +43,14 @@ class Mask(BaseModel):
     luminance: pixels with brightness between low and high (0-1);
     color: pixels near color within tolerance (0-1);
     alpha: the image's own transparency (the subject of a cutout);
-    image: a greyscale mask file (white = selected).
+    image: a greyscale mask file (white = selected);
+    subject: the main subject, found automatically (like Lightroom's Select Subject). method auto (rembg or a
+      model if available, else saliency), saliency, rembg or model (model = path of a salient-object .onnx);
+    sky: the sky, found automatically (blue, overcast or sunset), including gaps between branches.
+      sensitivity 0-1 takes in more hazy sky. refine (default true) snaps subject and sky edges to the photo.
     feather (px) softens the edge; invert flips it."""
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["rect", "ellipse", "linear", "radial", "luminance", "color", "alpha", "image"]
+    kind: Literal["rect", "ellipse", "linear", "radial", "luminance", "color", "alpha", "image", "subject", "sky"]
     x: Length = 0
     y: Length = 0
     width: Optional[Length] = None
@@ -64,6 +68,10 @@ class Mask(BaseModel):
     color: Color = None
     tolerance: float = 0.2
     path: Optional[str] = None
+    method: Literal["auto", "saliency", "rembg", "model"] = "auto"
+    model: Optional[str] = None
+    sensitivity: float = Field(0.5, ge=0, le=1)
+    refine: bool = True
     feather: float = 0
     invert: bool = False
 
@@ -112,6 +120,17 @@ def build_mask(im: Image.Image, m: Mask, resolve: Callable[[str], Path] | None =
         arr = np.clip((m.tolerance + s - d) / s, 0, 1)
     elif k == "alpha":
         arr = np.asarray(to_rgba(im).getchannel("A"), np.float32) / 255
+    elif k in ("subject", "sky"):
+        from . import smart_masks as SM
+
+        rgb = np.asarray(im.convert("RGB"), np.float32) / 255
+        if k == "sky":
+            arr = SM.sky_mask(rgb, sensitivity=m.sensitivity, refine=m.refine)
+        else:
+            model = None
+            if m.model:
+                model = resolve(m.model) if resolve is not None else Path(m.model).expanduser()
+            arr = SM.subject_mask(rgb, method=m.method, model=model, refine=m.refine)
     else:  # image
         if not m.path or resolve is None:
             raise MediaError("image mask needs 'path'")
