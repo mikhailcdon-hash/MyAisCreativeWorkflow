@@ -39,8 +39,9 @@ INSTRUCTIONS = """\
 AI Media Toolkit: a no-UI photo, video, audio and motion-graphics editor built for AI agents.
 
 How to work:
-1. workspace_info / project_open to pick a project. media_import copies the user's files in (optional:
-   absolute paths can be used directly). Relative paths resolve inside the project folder.
+1. workspace_info / project_open to pick a project. media_import copies the user's files in (a file, a
+   folder, a pattern like ~/Movies/*.mov, or a list; optional: absolute paths can be used directly).
+   Relative paths resolve inside the project folder. iPhone media works as-is (portrait video, HDR, HEIC).
 2. media_probe to read size/duration/fps; image_analyze for brightness/colour stats.
 3. Edit with the *_edit pipeline tools (image_edit, video_edit, audio_edit) by passing a list of
    operations, e.g. [{"op":"crop","aspect":"4:5"},{"op":"adjust","exposure":0.3,"contrast":0.2}].
@@ -50,7 +51,13 @@ How to work:
 5. Bigger edits: timeline_render (clips + transitions + titles + music in one JSON),
    motion_render (keyframed After Effects-style animation from a JSON scene; motion_template gives
    ready-made scenes; motion_preview renders one frame to check layout first).
-Every tool writes a NEW file (inputs are never changed) and logs to the project's history.
+6. Shortcuts before building by hand: video_analyze (where the action, loud moments and shot changes are),
+   video_highlights (best moments cut together), video_jump_cut and edit_by_transcript (cut pauses, filler
+   words or phrases), video_auto_reframe (follow the subject into 9:16 or 1:1), video_export_social (one call,
+   every platform's size), color_match / lut_create (matching looks), audio_fit_length (music to an exact length).
+   The prompts (talking_head_cleanup, social_pack, podcast_clip, beat_montage, product_photos) are full recipes.
+Every tool writes a NEW file (inputs are never changed) and logs to the project's history. Errors say what
+to change; follow them rather than guessing again.
 """
 
 
