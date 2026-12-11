@@ -184,7 +184,7 @@ pytest
 ```
 
 The tests generate their own sample photos, clips, music and subtitles, then run every tool against them,
-including a real MCP session over stdio. All 251 pass on Linux with FFmpeg 6.1. Transcription and system
+including a real MCP session over stdio. All 252 pass on Linux with FFmpeg 6.1. Transcription and system
 voices are tested with stand-ins, because the test machine has neither a speech model nor a voice installed.
 
 ## Limits

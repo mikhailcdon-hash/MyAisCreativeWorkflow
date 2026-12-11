@@ -10,7 +10,7 @@ from typing import Any, Callable, Literal, Optional
 from pydantic import ValidationError
 
 from . import image_ops as I
-from .core import MediaError, ffmpeg_capture, probe, run_ffmpeg
+from .core import MediaError, ffmpeg_capture, probe, run_ffmpeg, explain_params
 from .video_ops import atempo_chain
 
 
@@ -127,7 +127,7 @@ def audio_filters(ops: list[dict[str, Any]], duration: float, sample_rate: int) 
         try:
             p = model(**{k: v for k, v in op.items() if k != "op"})
         except ValidationError as e:
-            raise MediaError(f"Bad params for audio op '{op['op']}': {e.errors(include_url=False)}") from None
+            raise MediaError(explain_params("audio", op["op"], e)) from None
         handler = EXTRA_HANDLERS.get(type(p))
         if handler:
             fs += handler(p, duration, sample_rate)

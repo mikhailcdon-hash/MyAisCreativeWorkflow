@@ -94,3 +94,16 @@ def test_recipe_prompts(server):
     r = asyncio.run(server.get_prompt("podcast_clip", {"audio": "inputs/voice.wav", "title": "Ep 1"}))
     text = r.messages[0].content.text
     assert "video_audiogram" in text and "Ep 1" in text
+
+
+def test_bad_settings_explain_themselves(call):
+    import pytest
+
+    with pytest.raises(Exception, match=r"saturation goes from -1 to 1 \(for example 0.2 means \+20%\), got 30"):
+        call("image_edit", input="inputs/photo.jpg", operations=[{"op": "adjust", "saturation": 30}])
+    with pytest.raises(Exception, match="colour is not a setting of this operation"):
+        call("image_edit", input="inputs/photo.jpg", operations=[{"op": "text", "text": "hi", "colour": "red"}])
+    with pytest.raises(Exception, match="contrast goes from -1 to 1"):
+        call("video_edit", input="inputs/clip1.mp4", operations=[{"op": "adjust", "contrast": 25}])
+    with pytest.raises(Exception, match="Bad settings for audio op"):
+        call("audio_edit", input="inputs/voice.wav", operations=[{"op": "volume", "loud": 3}])

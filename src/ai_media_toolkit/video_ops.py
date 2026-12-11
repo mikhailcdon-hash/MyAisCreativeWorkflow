@@ -12,7 +12,7 @@ from PIL import Image
 from pydantic import Field, ValidationError
 
 from . import image_ops as I
-from .core import MediaError, ffmpeg_capture, ffmpeg_color, ffmpeg_has_filter, parse_color, probe, run_ffmpeg
+from .core import MediaError, ffmpeg_capture, ffmpeg_color, ffmpeg_has_filter, parse_color, probe, run_ffmpeg, explain_params
 
 Resolver = Callable[[str], Path]
 TmpMaker = Callable[[str], Path]
@@ -104,6 +104,8 @@ class VAdjust(I.Op):
     gamma: float = 1.0
     hue_shift: float = 0
     temperature: float = 0
+
+    _units = I.unit_range("brightness", "contrast", "saturation", "temperature")
 
 
 class VColorBalance(I.Op):
@@ -329,7 +331,7 @@ def apply_video_op(g: Graph, op: dict[str, Any], resolve: Resolver, tmp: TmpMake
     try:
         p = model(**{k: v for k, v in op.items() if k != "op"})
     except ValidationError as e:
-        raise MediaError(f"Bad params for video op '{name}': {e.errors(include_url=False)}") from None
+        raise MediaError(explain_params("video", name, e)) from None
     handler = EXTRA_HANDLERS.get(type(p))
     if handler:
         handler(g, p, resolve, tmp)

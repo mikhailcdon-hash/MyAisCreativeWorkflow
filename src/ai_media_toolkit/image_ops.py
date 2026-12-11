@@ -9,15 +9,30 @@ from typing import Any, Callable, Literal, Optional
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .core import MediaError, load_font, parse_color
+from .core import MediaError, load_font, parse_color, explain_params
 
 Color = Any  # "#rrggbb", "#rrggbbaa", "red", [r,g,b] or [r,g,b,a]
 
 
 class Op(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+def unit_range(*names: str, limit: float = 1.0):
+    """Validator for -1..1 sliders. Agents often send percentages (20 for +20%), which would wreck the picture,
+    so say what the scale is instead of guessing."""
+
+    @field_validator(*names)
+    @classmethod
+    def _check(cls, v: float, info):  # type: ignore[no-untyped-def]
+        if v is not None and abs(v) > limit + 1e-9:
+            raise ValueError(f"{info.field_name} goes from -{limit:g} to {limit:g} "
+                             f"(for example 0.2 means +20%), got {v:g}")
+        return v
+
+    return _check
 
 
 # ---------------------------------------------------------------- helpers
@@ -233,6 +248,10 @@ class Adjust(Op):
     highlights: float = 0
     shadows: float = 0
     clarity: float = 0
+
+    _units = unit_range("brightness", "contrast", "saturation", "vibrance", "temperature", "tint", "highlights",
+                        "shadows", "clarity")
+    _ev = unit_range("exposure", limit=5)
 
 
 def adjust(im: Image.Image, p: Adjust) -> Image.Image:
@@ -1053,7 +1072,7 @@ def apply_op(im: Image.Image, op: dict[str, Any], resolve: Callable[[str], Path]
     try:
         p = spec.model(**params)
     except ValidationError as e:
-        raise MediaError(f"Bad params for op '{name}': {e.errors(include_url=False)}") from None
+        raise MediaError(explain_params("image", name, e)) from None
     if name == "lut":
         lut = _load_cube(resolve(p.path))
         rgb, alpha = _split_alpha(im)

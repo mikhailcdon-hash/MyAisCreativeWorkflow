@@ -500,3 +500,19 @@ def unknown_op_message(kind: str, name: Any, available: list[str], elsewhere: Op
         if key in ops:
             msg += f" ({key!r} is a {other_kind} operation.)"
     return msg + f" Available: {', '.join(sorted(available))}"
+
+
+def explain_params(kind: str, name: str, err: Any) -> str:
+    """Turn a pydantic ValidationError into one readable line per problem, for the agent to fix its call."""
+    parts = []
+    for e in err.errors(include_url=False):
+        field = ".".join(str(x) for x in e.get("loc", ())) or "params"
+        typ = e.get("type", "")
+        msg = str(e.get("msg", "")).removeprefix("Value error, ")
+        if typ == "extra_forbidden":
+            msg = "is not a setting of this operation"
+        elif typ == "missing":
+            msg = "is required"
+        parts.append(f"{field} {msg}" if not msg.startswith(field) else msg)
+    label = f"{kind} op '{name}'" if kind else f"'{name}'"
+    return f"Bad settings for {label}: " + "; ".join(parts) + f". See list_operations(op='{name}') for its settings."
