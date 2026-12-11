@@ -169,3 +169,33 @@ def test_helpful_errors_for_wrong_name_and_wrong_kind(call):
     with pytest.raises(Exception) as e:
         call("image_edit", input="inputs/clip1.mp4", operations=[{"op": "filter", "name": "grayscale"}])
     assert "is a video, not an image" in str(e.value)
+
+
+def test_long_calls_send_progress_and_schemas_stay_clean(tmp_path):
+    """A client that asks for progress hears from long calls; the hidden context parameter never shows in schemas."""
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    params = StdioServerParameters(command=sys.executable, args=["-m", "ai_media_toolkit", "--workspace", str(tmp_path)],
+                                   env={**os.environ, "PYTHONPATH": src, "AI_MEDIA_HEARTBEAT_SECONDS": "0.2"})
+    notes = []
+
+    async def on_progress(progress, total, message):
+        notes.append(message)
+
+    async def go():
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                tools = (await s.list_tools()).tools
+                for t in tools:
+                    schema = json.dumps(t.input_schema if hasattr(t, "input_schema") else t.inputSchema)
+                    assert "mcp_context" not in schema, t.name
+                    assert t.description and len(t.description) > 20, t.name
+                res = await s.call_tool("motion_template", {"name": "title_card", "params": {"title": "Hi", "duration": 2}},
+                                        progress_callback=on_progress)
+                assert json.loads(res.content[0].text)["ok"]
+
+    asyncio.run(go())
+    assert notes and "still working" in notes[0], notes

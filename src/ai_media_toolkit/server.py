@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import glob
+import inspect
 import io
 import os
 import shutil
@@ -24,11 +25,15 @@ from .core import (IMAGE_EXTS, MediaError, Workspace, ffmpeg_has_filter, find_fo
                    probe, summary)
 
 try:  # mcp >= 2
+    from mcp.server.mcpserver import Context as MCPContext
     from mcp.server.mcpserver import Image as MCPImage
     from mcp.server.mcpserver import MCPServer as _Server
 except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import Context as MCPContext  # type: ignore[no-redef]
     from mcp.server.fastmcp import FastMCP as _Server  # type: ignore[no-redef]
     from mcp.server.fastmcp import Image as MCPImage  # type: ignore[no-redef]
+
+HEARTBEAT_SECONDS = float(os.environ.get("AI_MEDIA_HEARTBEAT_SECONDS", "5"))
 
 INSTRUCTIONS = """\
 AI Media Toolkit: a no-UI photo, video, audio and motion-graphics editor built for AI agents.
@@ -57,15 +62,57 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
 
     def tool_decorator():
         def deco(fn):
-            @functools.wraps(fn)
-            def wrapper(*args, **kwargs):
+            def run(kwargs):
                 with ws.call_scope():
                     try:
-                        return fn(*args, **kwargs)
+                        return fn(**kwargs)
                     except MediaError:
                         raise
                     except Exception as e:  # surface a readable message to the AI instead of a hidden crash
                         raise MediaError(f"{type(e).__name__}: {e}") from e
+
+            @functools.wraps(fn)
+            async def wrapper(mcp_context: Any = None, **kwargs):
+                # The work runs on a worker thread; meanwhile a short progress note goes out every few
+                # seconds (only to clients that asked for progress), so long renders aren't mistaken for a hang.
+                import anyio
+                import contextvars
+
+                started = anyio.current_time()
+                result: dict[str, Any] = {}
+
+                async def heartbeat():
+                    n = 0
+                    while True:
+                        await anyio.sleep(HEARTBEAT_SECONDS)
+                        n += 1
+                        secs = int(anyio.current_time() - started)
+                        try:
+                            await mcp_context.report_progress(n, None, f"{fn.__name__}: still working ({secs}s)")
+                        except Exception:  # noqa: BLE001 - progress is best-effort
+                            return
+
+                ctx_copy = contextvars.copy_context()
+                async with anyio.create_task_group() as tg:
+                    if mcp_context is not None:
+                        tg.start_soon(heartbeat)
+                    try:
+                        result["value"] = await anyio.to_thread.run_sync(ctx_copy.run, run, kwargs)
+                    except Exception as e:  # noqa: BLE001 - re-raised below, outside the task group
+                        result["error"] = e
+                    finally:
+                        tg.cancel_scope.cancel()
+                if "error" in result:
+                    raise result["error"]
+                return result["value"]
+
+            sig = inspect.signature(fn, eval_str=True)
+            params = list(sig.parameters.values())
+            params.append(inspect.Parameter("mcp_context", inspect.Parameter.KEYWORD_ONLY, default=None,
+                                            annotation=MCPContext))
+            wrapper.__signature__ = sig.replace(parameters=params)  # type: ignore[attr-defined]
+            wrapper.__annotations__ = {**{p.name: p.annotation for p in params}, "return": sig.return_annotation}
+            del wrapper.__wrapped__  # type: ignore[attr-defined]  # let the signature above stand
             return _register()(wrapper)
         return deco
 

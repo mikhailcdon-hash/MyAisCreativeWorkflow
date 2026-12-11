@@ -152,6 +152,10 @@ Inputs can be any path on the computer; they are read, never changed. Outputs mu
 workspace unless you set `AI_MEDIA_ALLOW_ANY_OUTPUT=1`. If FFmpeg lives somewhere unusual, set
 `AI_MEDIA_FFMPEG` and `AI_MEDIA_FFPROBE`.
 
+Long jobs (a 10-minute reframe, a big export) send a short "still working" progress note every 5 seconds
+to clients that ask for progress, so they aren't mistaken for a hang. Each call runs on its own worker
+thread with its own temp folder, so several calls can run at once.
+
 ## Examples
 
 A photo edit:
@@ -184,7 +188,7 @@ pytest
 ```
 
 The tests generate their own sample photos, clips, music and subtitles, then run every tool against them,
-including a real MCP session over stdio. All 264 pass on Linux with FFmpeg 6.1. Transcription and system
+including a real MCP session over stdio. All 265 pass on Linux with FFmpeg 6.1. Transcription and system
 voices are tested with stand-ins, because the test machine has neither a speech model nor a voice installed.
 
 ## Limits
