@@ -835,13 +835,18 @@ CODECS: dict[str, tuple[str, list[str], list[str], str]] = {
                   ["-c:a", "pcm_s24le"], "DNxHR 444, 10-bit full colour"),
     "ffv1": (".mkv", ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slicecrc", "1", "-pix_fmt", "yuv422p10le"],
              ["-c:a", "flac"], "FFV1 lossless, for archiving"),
+    "hdr10": (".mp4", ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"],
+              ["-c:a", "aac", "-b:a", "192k"], "HDR10 (HEVC 10-bit, PQ, Rec.2020) for YouTube HDR, TVs and phones"),
+    "hlg": (".mp4", ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"],
+            ["-c:a", "aac", "-b:a", "192k"], "HLG HDR (HEVC 10-bit, Rec.2020), like iPhone HDR video; looks right on SDR screens too"),
 }
-CODEC_ALIASES = {"hevc": "h265", "x265": "h265", "x264": "h264", "avc": "h264", "prores": "prores_422",
+HDR_CODECS = {"hdr10": "smpte2084", "hlg": "arib-std-b67"}
+CODEC_ALIASES = {"hdr": "hdr10", "pq": "hdr10", "hdr10_pq": "hdr10", "hevc_hlg": "hlg", "hevc": "h265", "x265": "h265", "x264": "h264", "avc": "h264", "prores": "prores_422",
                  "prores422": "prores_422", "prores_hq422": "prores_hq", "dnxhr": "dnxhr_hq", "dnxhd": "dnxhr_hq",
                  "lossless": "ffv1", "webm": "vp9"}
 CODEC_CONTAINERS = {"h264": {".mp4", ".mov", ".mkv", ".m4v"}, "h265": {".mp4", ".mov", ".mkv"},
                     "h265_10bit": {".mp4", ".mov", ".mkv"}, "av1": {".mp4", ".mkv", ".webm"}, "vp9": {".webm", ".mkv"},
-                    "ffv1": {".mkv"}}
+                    "ffv1": {".mkv"}, "hdr10": {".mp4", ".mov", ".mkv"}, "hlg": {".mp4", ".mov", ".mkv"}}
 
 
 def resolve_codec(name: str) -> str:
@@ -890,12 +895,46 @@ def codec_args(key: str, *, crf: int, preset: str, audio: bool) -> list[str]:
     return vargs + (aargs if audio else ["-an"])
 
 
+def hdr_filter(info: dict[str, Any], key: str, sdr_white: float = 203.0, peak: float = 1000.0) -> str:
+    """zscale chain that turns the source (SDR Rec.709, HLG or PQ) into the HDR signal `key` wants.
+    SDR white lands at sdr_white nits (203 is the ITU reference), so SDR clips sit correctly next to HDR ones."""
+    if not ffmpeg_has_filter("zscale"):
+        raise MediaError("HDR export needs FFmpeg with the zscale filter (zimg). Install a full FFmpeg build.")
+    want = HDR_CODECS[key]
+    src_hdr = info.get("hdr")
+    tin = {"PQ": "smpte2084", "HLG": "arib-std-b67"}.get(src_hdr or "", "bt709")
+    pin, mi = ("bt2020", "bt2020nc") if src_hdr else ("bt709", "bt709")
+    if tin == want:  # already in that form: keep the signal, just make sure it's tagged and 10-bit
+        return f"zscale=tin={tin}:pin={pin}:min={mi}:t={want}:p=bt2020:m=bt2020nc:r=tv,format=yuv420p10le"
+    npl = sdr_white if tin == "bt709" else peak
+    return (f"zscale=tin={tin}:pin={pin}:min={mi}:rin=tv:t=linear:npl={npl},format=gbrpf32le,"
+            f"zscale=p=bt2020:t={want}:m=bt2020nc:r=tv:npl={npl},format=yuv420p10le")
+
+
+def hdr_args(key: str, peak: float = 1000.0) -> list[str]:
+    trc = HDR_CODECS[key]
+    tags = ["-color_primaries", "bt2020", "-color_trc", trc, "-colorspace", "bt2020nc", "-color_range", "tv"]
+    if key == "hdr10":
+        x265 = ("hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+                "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)"
+                f"L({int(peak * 10000)},1):max-cll={int(peak)},{int(min(peak, 400))}:log-level=error")
+    else:
+        x265 = "repeat-headers=1:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:log-level=error"
+    return tags + ["-x265-params", x265]
+
+
 def export_codec(src: Path, out: Path, key: str, *, width: Optional[int] = None, fps: Optional[float] = None,
                  crf: int = 20, preset: str = "medium", start: Optional[float] = None,
-                 duration: Optional[float] = None) -> Path:
+                 duration: Optional[float] = None, sdr_white: float = 203.0) -> Path:
     info = probe(src)
     pre = (["-ss", str(start)] if start else []) + ["-i", str(src)] + (["-t", str(duration)] if duration else [])
     filt = []
+    if key in HDR_CODECS:
+        from .core import ffmpeg_has_encoder
+
+        if not ffmpeg_has_encoder("libx265"):
+            raise MediaError("HDR export needs FFmpeg with libx265.")
+        filt.append(hdr_filter(info, key, sdr_white))
     if width:
         filt.append(f"scale={even(width)}:-2:flags=lanczos")
     if fps:
@@ -905,7 +944,14 @@ def export_codec(src: Path, out: Path, key: str, *, width: Optional[int] = None,
         filt.append("scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1")
     args = pre + (["-vf", ",".join(filt)] if filt else [])
     args += ["-map", "0:v:0"] + (["-map", "0:a:0"] if info.get("has_audio") else [])
-    run_ffmpeg(args + codec_args(key, crf=crf, preset=preset, audio=bool(info.get("has_audio"))) + [str(out)])
+    cargs = codec_args(key, crf=crf, preset=preset, audio=bool(info.get("has_audio")))
+    if key in HDR_CODECS:  # replace the generic x265 params with the HDR signalling
+        if "-x265-params" in cargs:
+            i = cargs.index("-x265-params")
+            del cargs[i:i + 2]
+        cargs = cargs[:cargs.index("-c:a")] + hdr_args(key) + cargs[cargs.index("-c:a"):] if "-c:a" in cargs \
+            else cargs + hdr_args(key)
+    run_ffmpeg(args + cargs + [str(out)])
     return out
 
 

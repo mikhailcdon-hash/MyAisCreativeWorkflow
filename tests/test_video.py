@@ -1,10 +1,11 @@
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from ai_media_toolkit import video_ops as V
 from ai_media_toolkit.core import probe
-from conftest import out_path
+from conftest import ff, out_path
 
 VOPS = {
     "crop": {"aspect": "9:16"},
@@ -266,3 +267,31 @@ def test_export_codec_errors(call):
     assert "prores_422" in str(e.value)
     r = call("video_export", input="inputs/clip1.mp4", codec="prores_lt", output="master.mp4", duration=0.5)
     assert out_path(r).suffix == ".mov"
+
+
+@pytest.mark.parametrize("codec,trc", [("hdr10", "smpte2084"), ("hlg", "arib-std-b67")])
+def test_hdr_export(call, ws, codec, trc):
+    import json
+    import subprocess
+
+    from ai_media_toolkit.core import find_tools
+
+    white = ws.project_dir / "inputs" / "white_sdr.mp4"
+    if not white.exists():
+        ff("-f", "lavfi", "-i", "color=c=white:size=320x180:rate=10:duration=1", "-c:v", "libx264",
+           "-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", str(white))
+    r = call("video_export", input="inputs/white_sdr.mp4", codec=codec)
+    out = out_path(r)
+    tools = find_tools()
+    meta = json.loads(subprocess.run([tools.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                      "stream=color_transfer,color_primaries,pix_fmt,codec_name", "-of", "json", str(out)],
+                                     capture_output=True, text=True).stdout)["streams"][0]
+    assert meta["color_transfer"] == trc and meta["color_primaries"] == "bt2020"
+    assert meta["pix_fmt"] == "yuv420p10le" and meta["codec_name"] == "hevc"
+    raw = subprocess.run([tools.ffmpeg, "-v", "error", "-i", str(out), "-frames:v", "1", "-f", "rawvideo",
+                          "-pix_fmt", "yuv420p10le", "-"], capture_output=True).stdout
+    y = np.frombuffer(raw[: 320 * 180 * 2], np.uint16).astype(np.float32).mean()
+    if codec == "hdr10":
+        assert 540 < y < 600, y  # SDR white at about 203 nits on the PQ curve (code ~572 of 1023)
+    else:
+        assert 600 < y < 760, y  # HLG reference white is about 75% signal

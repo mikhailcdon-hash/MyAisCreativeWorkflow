@@ -941,10 +941,15 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         h265_10bit, av1, vp9, prores_proxy, prores_lt, prores_422, prores_hq, prores_4444 (keeps transparency),
         prores_4444xq, dnxhr_lb, dnxhr_sq, dnxhr_hq, dnxhr_hqx, dnxhr_444, ffv1 (lossless archive). The file
         extension follows the codec when the format doesn't fit (ProRes and DNxHR go in .mov).
+        HDR: hdr10 (PQ, for YouTube HDR, TVs, phones) and hlg (like iPhone HDR) write 10-bit Rec.2020 HEVC with
+        the right HDR tags. HDR sources (iPhone HLG, HDR10) keep their full range; normal (SDR) video is placed at
+        the standard HDR level for white (203 nits) so it sits correctly next to HDR clips.
         width scales (keeps ratio). quality is CRF (lower = bigger/better) for h264/h265/av1/vp9."""
         src = res(input)
         if codec:
             key = V.resolve_codec(codec)
+            if key in V.HDR_CODECS:
+                src = ws.resolve_input(input)  # the original, not the normal-range working copy
             ext = V.codec_container(key, "." + format.lower().lstrip("."))
             if output and Path(output).suffix:
                 ext = V.codec_container(key, Path(output).suffix.lower())
