@@ -33,7 +33,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from . import image_ops as I
-from .core import MediaError, find_tools, parse_color
+from .core import MediaError, find_tools, parse_color, probe
 
 # ------------------------------------------------------------------ easing
 
@@ -219,13 +219,25 @@ def _text_sprite(key: tuple) -> Image.Image:
 class VideoReader:
     """Stream frames of a video at a fixed size/fps (for video backgrounds and video layers)."""
 
-    def __init__(self, path: Path, w: int, h: int, fps: float, loop: bool = True, fit: str = "fill"):
+    def __init__(self, path: Path, w: int, h: int, fps: float, loop: bool = True, fit: str = "fill",
+                 source_start: float = 0.0, speed: float = 1.0):
         exe = find_tools().ffmpeg
         if not exe:
             raise MediaError("ffmpeg not found")
-        vf = (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}" if fit == "fill"
-              else f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
-        self.cmd = [exe, "-v", "error"] + (["-stream_loop", "-1"] if loop else []) + [
+        if fit not in ("fill", "contain", "fit", "stretch"):
+            raise MediaError(f"Unknown fit {fit!r}: use fill (crop to cover), contain (letterbox) or stretch.")
+        if fit == "fill":
+            vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+        elif fit == "stretch":
+            vf = f"scale={w}:{h}"
+        else:  # transparent bars, so the layer shows what is under it
+            vf = f"scale={w}:{h}:force_original_aspect_ratio=decrease,format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0"
+        if speed and abs(speed - 1) > 1e-6:
+            if speed <= 0:
+                raise MediaError("speed must be above 0")
+            vf = f"setpts=PTS/{speed}," + vf
+        self.cmd = [exe, "-v", "error"] + (["-stream_loop", "-1"] if loop else []) + (
+            ["-ss", f"{source_start:.3f}"] if source_start else []) + [
             "-i", str(path), "-vf", f"{vf},fps={fps}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
         self.w, self.h = w, h
         self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -298,9 +310,20 @@ def _layer_sprite(layer: dict[str, Any], st: dict[str, Any], resolve, readers: d
     if typ == "video":
         if idx not in readers:
             src = resolve(st["path"])
-            w = int(st.get("width") or 640)
-            h = int(st.get("height") or w * 9 / 16)
-            readers[idx] = VideoReader(src, w, h, float(st.get("_fps", 30)), loop=bool(st.get("loop", True)))
+            if st.get("width") or st.get("height"):
+                w = int(st.get("width") or 0)
+                h = int(st.get("height") or 0)
+                if not (w and h):
+                    info = probe(src)
+                    sw, sh = int(info.get("width") or 16), int(info.get("height") or 9)
+                    w = w or int(round(h * sw / sh))
+                    h = h or int(round(w * sh / sw))
+            else:
+                w, h = 640, 360
+            readers[idx] = VideoReader(src, max(2, w // 2 * 2), max(2, h // 2 * 2), float(st.get("_fps", 30)),
+                                       loop=bool(st.get("loop", True)), fit=str(st.get("fit", "fill")),
+                                       source_start=float(st.get("source_start", 0) or 0),
+                                       speed=float(st.get("speed", 1) or 1))
         return readers[idx].next()
     if typ in EXTRA_LAYERS:
         return EXTRA_LAYERS[typ](layer, st, resolve)
@@ -366,6 +389,57 @@ ANCHOR_POINTS = {"center": (0.5, 0.5), "top_left": (0, 0), "top": (0.5, 0), "top
                  "right": (1, 0.5), "bottom_left": (0, 1), "bottom": (0.5, 1), "bottom_right": (1, 1)}
 
 
+MATTE_MODES = ("alpha", "alpha_inverted", "luma", "luma_inverted")
+
+
+def _layer_effects(sprite: Image.Image, ops: Any, lt: float, resolve) -> Image.Image:
+    """Run photo operations on a layer (keyframes allowed on any number), keeping its transparency."""
+    from . import frame_engine as FE
+
+    if not isinstance(ops, list):
+        raise MediaError("A layer's operations must be a list of photo ops, e.g. [{'op': 'blur', 'radius': 4}]")
+    im = I.to_rgba(sprite)
+    alpha = im.getchannel("A")
+    for op in FE.at_time(ops, lt):
+        im = I.to_rgba(I.apply_op(im, op, resolve))
+    if im.size == sprite.size and alpha.getextrema() != (255, 255):
+        # keep the layer's own shape unless an op deliberately changed transparency
+        a = np.minimum(np.asarray(im.getchannel("A")), np.asarray(alpha))
+        im.putalpha(Image.fromarray(a, "L"))
+    return im
+
+
+def _layer_mask(sprite: Image.Image, spec: Any, lt: float, resolve) -> Image.Image:
+    """Cut a layer with masks drawn in the layer's own coordinates (px or '%' of the layer), like After Effects
+    layer masks; keyframes allowed on any number."""
+    from . import frame_engine as FE
+    from . import image_extra as IX
+
+    masks = FE._masks(FE.at_time(spec, lt))
+    im = I.to_rgba(sprite)
+    m = IX.combine_masks(im, masks, resolve)
+    a = (np.asarray(im.getchannel("A"), np.float32) * np.clip(m, 0, 1)).astype(np.uint8)
+    im = im.copy()
+    im.putalpha(Image.fromarray(a, "L"))
+    return im
+
+
+def _matte_alpha(placed: Optional[tuple[Image.Image, int, int]], W: int, H: int, matte: dict[str, Any]) -> np.ndarray:
+    mode = matte.get("mode", "alpha")
+    if placed is None:
+        a = np.zeros((H, W), np.float32)
+    else:
+        sprite, x, y = placed
+        full = I.composite_layer(Image.new("RGBA", (W, H), (0, 0, 0, 0)), sprite, x, y)
+        arr = np.asarray(full, np.float32) / 255.0
+        a = arr[..., 3]
+        if mode.startswith("luma"):
+            a = (0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]) * a
+    if mode.endswith("inverted"):
+        a = 1.0 - a
+    return a
+
+
 class Renderer:
     def __init__(self, scene: dict[str, Any], resolve):
         self.scene = scene
@@ -381,27 +455,68 @@ class Renderer:
         ends = [float(L.get("end", 0)) for L in layers if L.get("end") is not None]
         self.duration = float(scene.get("duration") or (max(ends) if ends else 5))
         self.bg = _background(scene, self.W, self.H, resolve, self.readers)
+        names = {str(L.get("name")): i for i, L in enumerate(layers) if isinstance(L, dict) and L.get("name") is not None}
+        self.matte_of: dict[int, int] = {}
+        for i, L in enumerate(layers):
+            m = L.get("matte") if isinstance(L, dict) else None
+            if not m:
+                continue
+            if isinstance(m, (str, int)):
+                m = {"layer": m}
+                L["matte"] = m
+            ref = m.get("layer")
+            j = names.get(str(ref)) if not isinstance(ref, int) else ref
+            if j is None or not (0 <= j < len(layers)) or j == i:
+                raise MediaError(f"Layer {i + 1}: matte layer {ref!r} not found. Give another layer's name (or index).")
+            if m.get("mode", "alpha") not in MATTE_MODES:
+                raise MediaError(f"Unknown matte mode {m.get('mode')!r}. Options: {', '.join(MATTE_MODES)}")
+            self.matte_of[i] = j
+        self.matte_sources = set(self.matte_of.values())
+
+    def _placed(self, k: int, layer: dict[str, Any], t: float) -> Optional[tuple[Image.Image, int, int]]:
+        """The layer's finished sprite (effects, mask, transform, shadow) and where it goes, or None."""
+        st = layer_state(layer, t, self.W, self.H)
+        if st is None:
+            return None
+        st["_fps"] = self.fps
+        st["_W"], st["_H"] = self.W, self.H
+        sprite = _layer_sprite(layer, st, self.resolve, self.readers, k)
+        if sprite is None or st["opacity"] <= 0.001:
+            return None
+        lt = float(st.get("_local_t", 0.0))
+        if layer.get("operations") or layer.get("effects"):
+            sprite = _layer_effects(sprite, layer.get("operations") or layer.get("effects"), lt, self.resolve)
+        if layer.get("mask"):
+            sprite = _layer_mask(sprite, layer["mask"], lt, self.resolve)
+        sprite = _transform(sprite, st)
+        ax, ay = ANCHOR_POINTS.get(str(st.get("anchor_point", "center")), (0.5, 0.5))
+        x = int(round(st["x"] - sprite.width * ax))
+        y = int(round(st["y"] - sprite.height * ay))
+        if layer.get("drop_shadow") or layer.get("glow"):
+            from .motion_extra import apply_effects
+
+            sprite, pad = apply_effects(sprite, layer)
+            x, y = x - pad, y - pad
+        return sprite, x, y
 
     def frame(self, t: float) -> Image.Image:
         canvas = self.bg()
+        placed = {k: self._placed(k, layer, t) for k, layer in enumerate(self.layers)}
         for k, layer in enumerate(self.layers):
-            st = layer_state(layer, t, self.W, self.H)
-            if st is None:
+            if k in self.matte_sources:
+                continue  # a layer used as a track matte is not drawn itself
+            p = placed[k]
+            if p is None:
                 continue
-            st["_fps"] = self.fps
-            st["_W"], st["_H"] = self.W, self.H
-            sprite = _layer_sprite(layer, st, self.resolve, self.readers, k)
-            if sprite is None or st["opacity"] <= 0.001:
-                continue
-            sprite = _transform(sprite, st)
-            ax, ay = ANCHOR_POINTS.get(str(st.get("anchor_point", "center")), (0.5, 0.5))
-            x = int(round(st["x"] - sprite.width * ax))
-            y = int(round(st["y"] - sprite.height * ay))
-            if layer.get("drop_shadow") or layer.get("glow"):
-                from .motion_extra import apply_effects
-
-                sprite, pad = apply_effects(sprite, layer)
-                x, y = x - pad, y - pad
+            sprite, x, y = p
+            matte = layer.get("matte")
+            if matte:
+                mk = self.matte_of[k]
+                full = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 0))
+                full = I.composite_layer(full, sprite, x, y)
+                full.putalpha(Image.fromarray((np.asarray(full.getchannel("A"), np.float32)
+                                               * _matte_alpha(placed[mk], self.W, self.H, matte)).astype(np.uint8), "L"))
+                sprite, x, y = full, 0, 0
             canvas = I.composite_layer(canvas, sprite, x, y, layer.get("blend_mode", "normal"), 1.0)
         return canvas
 
@@ -437,7 +552,8 @@ def render(scene: dict[str, Any], out: Path, resolve, tmp, *, crf: int = 18) -> 
     exe = find_tools().ffmpeg
     if not exe:
         raise MediaError("ffmpeg not found")
-    target = out if not scene.get("audio") else tmp(ext if ext in (".mov", ".webm", ".mkv") else ".mp4")
+    target = out if not (scene.get("audio") or _layer_audio(scene, r.duration)) else tmp(
+        ext if ext in (".mov", ".webm", ".mkv") else ".mp4")
     if transparent and ext == ".mov":
         codec = ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"]
     elif transparent:
@@ -467,12 +583,72 @@ def render(scene: dict[str, Any], out: Path, resolve, tmp, *, crf: int = 18) -> 
         r.close()
         if proc.poll() is None:
             proc.kill()
-    if scene.get("audio"):
+    if scene.get("audio") and not _layer_audio(scene, r.duration):
         a = scene["audio"]
         apath = resolve(a if isinstance(a, str) else a["path"])
         vol = 1.0 if isinstance(a, str) else float(a.get("volume", 1.0))
         fade = 0.5 if isinstance(a, str) else float(a.get("fade_out", 0.5))
         add_audio(target, apath, out, mode="replace", audio_volume=vol, fade_out=fade)
+    elif target != out:
+        mix_scene_audio(scene, target, out, resolve, r.duration)
+    return out
+
+
+def _layer_audio(scene: dict[str, Any], duration: float) -> list[dict[str, Any]]:
+    """Video layers whose sound should be heard (audio: true), with when and how loud."""
+    found = []
+    for L in scene.get("layers", []):
+        if isinstance(L, dict) and L.get("type") == "video" and L.get("audio"):
+            start = float(L.get("start", 0))
+            end = min(float(L.get("end", duration)), duration)
+            if end > start:
+                found.append({"path": L["path"], "start": start, "end": end,
+                              "source_start": float(L.get("source_start", 0) or 0),
+                              "volume": float(L.get("volume", 1.0)), "fade_in": float(L.get("audio_fade_in", 0)),
+                              "fade_out": float(L.get("audio_fade_out", 0))})
+    return found
+
+
+def mix_scene_audio(scene: dict[str, Any], video: Path, out: Path, resolve, duration: float) -> Path:
+    """Lay the scene's music and every audible video layer's sound under the picture, each at its own time."""
+    from .core import run_ffmpeg
+
+    tracks = []
+    if scene.get("audio"):
+        a = scene["audio"]
+        tracks.append({"path": a if isinstance(a, str) else a["path"], "start": 0.0, "end": duration,
+                       "source_start": 0.0 if isinstance(a, str) else float(a.get("trim_start", 0)),
+                       "volume": 1.0 if isinstance(a, str) else float(a.get("volume", 1.0)), "fade_in": 0.0,
+                       "fade_out": 0.5 if isinstance(a, str) else float(a.get("fade_out", 0.5))})
+    tracks += _layer_audio(scene, duration)
+    args = ["-i", str(video)]
+    parts, labels = [], []
+    for n, tr in enumerate(tracks, start=1):
+        src = resolve(tr["path"])
+        if not probe(src).get("has_audio"):
+            continue
+        if tr["source_start"]:
+            args += ["-ss", f"{tr['source_start']:.3f}"]
+        args += ["-i", str(src)]
+        length = tr["end"] - tr["start"]
+        chain = f"[{len(labels) + 1}:a]atrim=0:{length:.3f},asetpts=PTS-STARTPTS,volume={tr['volume']}"
+        if tr["fade_in"]:
+            chain += f",afade=t=in:st=0:d={tr['fade_in']}"
+        if tr["fade_out"]:
+            chain += f",afade=t=out:st={max(0.0, length - tr['fade_out']):.3f}:d={tr['fade_out']}"
+        chain += f",adelay={int(round(tr['start'] * 1000))}:all=1[a{n}]"
+        parts.append(chain)
+        labels.append(f"[a{n}]")
+    if not labels:
+        import shutil
+
+        shutil.copyfile(video, out)
+        return out
+    parts.append("".join(labels) + f"amix=inputs={len(labels)}:duration=longest:normalize=0,"
+                 f"apad,atrim=0:{duration:.3f}[aout]")
+    run_ffmpeg(args + ["-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
+                       "-c:a", "aac" if out.suffix.lower() != ".webm" else "libopus", "-b:a", "192k",
+                       "-t", f"{duration:.3f}", str(out)])
     return out
 
 

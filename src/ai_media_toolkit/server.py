@@ -1537,7 +1537,15 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         layers:[{type: text|rect|ellipse|line|image|video|counter|polygon|ring|arrow|path|particles, start, end, x, y (px or '50%'), anchor_point,
         text/size/color/font/bold/stroke..., width/height/radius, scale, rotation, opacity, blur,
         in:{preset, duration}, out:{preset, duration}, animate:{prop:[{t, v, ease}]}, blend_mode,
-        drop_shadow:{color, offset, blur}, glow:{color, radius, strength}}], audio}.
+        drop_shadow:{color, offset, blur}, glow:{color, radius, strength},
+        operations: [photo ops on this layer, any number keyframed {"keyframes":[{t,v}]}] (effects, like After
+        Effects' effect stack), mask: mask or list in the layer's own px/'%' (keyframes allowed),
+        name + matte:{layer: other layer's name, mode: alpha|alpha_inverted|luma|luma_inverted} (track matte; the
+        matte layer itself is hidden)}], audio}.
+        Video layers make this a multi-track editor: path, width/height, fit fill|contain|stretch, source_start
+        (in-point in the source), speed, loop, audio:true + volume + audio_fade_in/out to hear the clip's sound
+        (mixed with the scene's audio). Pin a layer to a moving object with video_track's keyframes in
+        animate x/y (t from the layer start).
         counter = animated number; polygon = shapes/stars; ring = progress ring; arrow/path = lines that draw on
         (animate progress 0-1); particles = confetti/snow/sparkles/bubbles/embers/rain/hearts.
         See list_operations('motion') for every option, presets and easings. Output .mp4, .mov/.webm (transparent) or .gif."""
