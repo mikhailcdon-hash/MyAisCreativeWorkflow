@@ -79,3 +79,14 @@ def test_audio_fit_length_matches_a_video(call):
 
     with pytest.raises(Exception, match="duration"):
         call("audio_fit_length", input="inputs/music.wav")
+
+
+def test_video_add_audio_fit_music(call, ws):
+    from conftest import ff
+
+    song = ws.project_dir / "inputs" / "song20.wav"
+    if not song.exists():
+        ff("-f", "lavfi", "-i", "sine=frequency=220:duration=20", "-af",
+           "volume='if(lt(mod(t,0.5),0.08),1,0.05)':eval=frame", str(song))
+    r = call("video_add_audio", video="inputs/clip1.mp4", audio="inputs/song20.wav", fit_music=True)
+    assert abs(r["info"]["duration"] - 4.0) < 0.15 and r["info"]["has_audio"]

@@ -672,12 +672,22 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
     @mcp.tool()
     def video_add_audio(video: str, audio: str, mode: str = "replace", audio_volume: float = 1.0,
                         video_volume: float = 1.0, start_at: float = 0, loop_audio: bool = False,
-                        fade_in: float = 0, fade_out: float = 0, duck: bool = False,
+                        fade_in: float = 0, fade_out: float = 0, duck: bool = False, fit_music: bool = False,
                         output: Optional[str] = None) -> dict[str, Any]:
         """Add music/voice to a video. mode replace (swap the soundtrack) or mix (keep original sound).
-        duck lowers the music whenever the original audio is loud (e.g. speech). Trimmed to the video length."""
+        duck lowers the music whenever the original audio is loud (e.g. speech). Trimmed to the video length.
+        fit_music=true first remixes the song on the beat so its real ending lands exactly at the video's end."""
         v, a = res(video), res(audio)
         out = ws.output_path(output, stem=v.name, op="audio", ext=".mp4", inputs=[v, a])
+        if fit_music:
+            from . import video_smart as VS
+
+            room = float(probe(v).get("duration") or 0) - start_at
+            if room <= 1:
+                raise MediaError("The video is too short after start_at to fit the music.")
+            fitted = ws.tmp_file(".wav")
+            VS.fit_music(a, fitted, room)
+            a = fitted
         V.add_audio(v, a, out, mode=mode, audio_volume=audio_volume, video_volume=video_volume, start_at=start_at,
                     loop_audio=loop_audio, fade_in=fade_in, fade_out=fade_out, duck=duck)
         return done("video_add_audio", {"mode": mode, "audio_volume": audio_volume}, [v, a], [out])
