@@ -306,16 +306,48 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
     def doctor() -> dict[str, Any]:
         """Check the installation: ffmpeg/ffprobe, key filters, optional AI background removal, fonts, workspace."""
         t = find_tools()
+        from . import ai_models as AI
+        from . import hwaccel as HW
+
         try:
-            import rembg  # type: ignore  # noqa: F401
-            has_rembg = True
+            import onnxruntime  # type: ignore  # noqa: F401
+            has_ort = True
         except ImportError:
-            has_rembg = False
+            has_ort = False
+        models = AI.status()
         return {
             "version": __version__, "python": sys.version.split()[0], "ffmpeg": t.ffmpeg, "ffprobe": t.ffprobe,
             "filters": {f: ffmpeg_has_filter(f) for f in ("xfade", "lut3d", "chromakey", "loudnorm", "deshake", "minterpolate", "afftdn")},
-            "ai_background_removal": has_rembg, "default_font": find_font(None), "workspace": ws.info(),
+            "gpu_video": HW.status(),
+            "ai_models": {"onnxruntime": has_ort, "downloaded": [m["name"] for m in models["models"] if m["downloaded"]],
+                          "downloads_allowed": models["downloads_allowed"],
+                          "accelerators": AI.providers() if has_ort else []},
+            "default_font": find_font(None), "workspace": ws.info(),
         }
+
+    @mcp.tool()
+    def ai_models(action: str = "status", model: str = "standard") -> dict[str, Any]:
+        """The trained AI models behind subject masks and background removal.
+        action: status (what's downloaded, sizes, licences, cache folder) | download (fetch model now, so the
+        first edit doesn't wait; checked against its SHA-256) | remove (delete a downloaded model).
+        model: fast (U^2-Net small, 4.6 MB) | standard (IS-Net, 179 MB, default) | best (BiRefNet, 224 MB,
+        sharpest hair, slow and needs ~7 GB memory on CPU)."""
+        from . import ai_models as AI
+
+        if action == "status":
+            return AI.status()
+        s = AI.spec(model)
+        if action == "download":
+            path = AI.download(s)
+            return {"model": s.name, "file": str(path), "size_mb": round(s.size / 1e6, 1), "licence": s.licence,
+                    "source": s.about, "checksum": "verified"}
+        if action == "remove":
+            p = AI.cached_path(s)
+            existed = p.exists()
+            if existed:
+                p.unlink()
+            return {"model": s.name, "removed": existed}
+        raise MediaError("action is status, download or remove.")
 
     # ================================================================ images
 
@@ -466,11 +498,16 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return done("image_grid", {"columns": columns}, srcs, [out])
 
     @mcp.tool()
-    def image_remove_background(input: str, method: str = "auto", output: Optional[str] = None) -> dict[str, Any]:
-        """Cut out the subject onto transparency (PNG). method: auto | rembg (AI model, optional install) |
-        corner_flood (plain/studio backgrounds). For green screens use image_edit with chroma_key."""
+    def image_remove_background(input: str, method: str = "auto", model: Optional[str] = None,
+                                output: Optional[str] = None) -> dict[str, Any]:
+        """Cut out the subject onto transparency (PNG). method: auto (trained AI model, downloaded once; else
+        corner_flood) | ai (model: fast, standard or best) | rembg (if installed) | corner_flood (plain/studio
+        backgrounds). For green screens use image_edit with chroma_key."""
         src = res(input)
-        im = I.apply_op(I.load_image(src), {"op": "remove_background", "method": method}, res)
+        op = {"op": "remove_background", "method": method}
+        if model:
+            op["model"] = model
+        im = I.apply_op(I.load_image(src), op, res)
         out = img_out(src.name, "cutout", output, "png", ".png", [src])
         I.save_image(im, out)
         return done("image_remove_background", {"method": method}, [src], [out])
@@ -677,6 +714,42 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         out = ws.output_path(output, stem=src.name, op="grade", ext=".mp4", inputs=[src])
         info = FE.render(src, out, nodes, res, start=s, end=end, crf=quality, preset=preset)
         return done("video_grade", {"nodes": nodes, "start": start, "end": end}, [src], [out], **info)
+
+    @mcp.tool()
+    def video_hdr_grade(input: str, nodes: list[dict[str, Any]], output_format: str = "hdr10",
+                        max_nits: float = 1000, start: Optional[float] = None, end: Optional[float] = None,
+                        preview_at: Optional[float] = None, output: Optional[str] = None,
+                        quality: int = 18) -> Any:
+        """Grade HDR footage in full HDR, like DaVinci Resolve's HDR palette (video_grade is 8-bit SDR and would
+        clip it). Frames are graded as 32-bit linear light in Rec.2020 with 1.0 = diffuse white (203 nits), so
+        highlights keep their headroom. Works on HDR10/PQ, HLG (iPhone) and normal SDR clips.
+        nodes: like video_grade, each {"operations": [...], "window"/"qualifier": masks, "mix", "enabled"}, with
+        operations: exposure {stops}; white_balance {temperature, tint} (-1..1); contrast {amount, pivot};
+        saturation {amount}; cdl {slope, offset, power: [r,g,b], saturation} (ASC CDL); lift_gamma_gain
+        {lift, gamma, gain: [r,g,b]}; shadows {amount}; highlights {amount} (-1..1); tint_color {color, amount}.
+        Any number can be keyframed. output_format: hdr10 (PQ) | hlg | sdr (Rec.709 with highlights rolled
+        off smoothly, a proper HDR-to-SDR version). max_nits: brightest HDR highlight (400-10000, default 1000; for sdr, the source's brightest light);
+        brighter light rolls off into it. preview_at = seconds: grade one frame and return an SDR picture plus
+        its brightest and average nits."""
+        from . import hdr_grade as HG
+
+        src = ws.resolve_input(input)  # the original: the working copy is already SDR
+        s = float(start or 0.0)
+        if preview_at is not None:
+            out = ws.output_path(None, stem=src.name, op=f"hdr_preview_{preview_at:g}s", ext=".jpg", inputs=[src])
+            stats = HG.preview(src, out, nodes, res, float(preview_at), start=s)
+            done("video_hdr_grade", {"nodes": nodes, "preview_at": preview_at}, [src], [out])
+            im = Image.open(out).convert("RGB")
+            im.thumbnail((1200, 1200))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=85)
+            return [MCPImage(data=buf.getvalue(), format="jpeg"), stats]
+        fmt = output_format.lower().replace("-", "").replace("_", "")
+        fmt = {"pq": "hdr10", "hdr": "hdr10", "hdr10": "hdr10", "hlg": "hlg", "sdr": "sdr", "rec709": "sdr"}.get(fmt, fmt)
+        out = ws.output_path(output, stem=src.name, op=f"hdrgrade_{fmt}", ext=".mp4", inputs=[src])
+        info = HG.render(src, out, nodes, res, output=fmt, max_nits=float(max_nits), start=s, end=end, crf=quality)
+        return done("video_hdr_grade", {"nodes": nodes, "output_format": fmt, "max_nits": max_nits}, [src], [out],
+                    **info)
 
     @mcp.tool()
     def video_track(input: str, x: Any, y: Any, width: Any, height: Any, start: float = 0,
@@ -935,7 +1008,8 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
     @mcp.tool()
     def video_export(input: str, format: str = "mp4", width: Optional[int] = None, fps: Optional[float] = None,
                      quality: int = 20, start: Optional[float] = None, duration: Optional[float] = None,
-                     output: Optional[str] = None, codec: Optional[str] = None) -> dict[str, Any]:
+                     output: Optional[str] = None, codec: Optional[str] = None,
+                     hardware: str = "auto") -> dict[str, Any]:
         """Convert/compress for delivery: mp4 (H.264), webm (VP9), mov, mkv, or gif (high-quality palette).
         codec picks a delivery or mastering codec, like Premiere's or Resolve's render presets: h264, h265,
         h265_10bit, av1, vp9, prores_proxy, prores_lt, prores_422, prores_hq, prores_4444 (keeps transparency),
@@ -944,8 +1018,17 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         HDR: hdr10 (PQ, for YouTube HDR, TVs, phones) and hlg (like iPhone HDR) write 10-bit Rec.2020 HEVC with
         the right HDR tags. HDR sources (iPhone HLG, HDR10) keep their full range; normal (SDR) video is placed at
         the standard HDR level for white (203 nits) so it sits correctly next to HDR clips.
-        width scales (keeps ratio). quality is CRF (lower = bigger/better) for h264/h265/av1/vp9."""
+        width scales (keeps ratio). quality is CRF (lower = bigger/better) for h264/h265/av1/vp9.
+        hardware: auto (default: H.264/H.265/AV1 on the graphics card when one works, like Premiere's hardware
+        encoding: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF; else CPU) | on | off (CPU,
+        best quality per MB). The result says which encoder ran."""
+        from . import hwaccel as HW
+
+        HW.mode(hardware)
         src = res(input)
+        if not codec and format.lower().lstrip(".") in ("mp4", "mov", "mkv", "m4v") and HW.mode(hardware) != "off" \
+                and HW.pick("h264"):
+            codec = "h264"
         if codec:
             key = V.resolve_codec(codec)
             if key in V.HDR_CODECS:
@@ -955,8 +1038,10 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                 ext = V.codec_container(key, Path(output).suffix.lower())
                 output = str(Path(output).with_suffix(ext))
             out = ws.output_path(output, stem=src.name, op=key, ext=ext, inputs=[src])
-            V.export_codec(src, out, key, width=width, fps=fps, crf=quality, start=start, duration=duration)
-            return done("video_export", {"codec": key, "width": width}, [src], [out], codec=key)
+            rep: dict[str, Any] = {}
+            V.export_codec(src, out, key, width=width, fps=fps, crf=quality, start=start, duration=duration,
+                           hardware=hardware, report=rep)
+            return done("video_export", {"codec": key, "width": width}, [src], [out], codec=key, **rep)
         out = ws.output_path(output, stem=src.name, op="export", ext="." + format.lstrip("."), inputs=[src])
         V.export(src, out, width=width, fps=fps, crf=quality, start=start, duration=duration)
         return done("video_export", {"format": format, "width": width}, [src], [out])

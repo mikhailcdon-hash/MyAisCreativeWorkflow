@@ -954,16 +954,33 @@ def gradient(im: Image.Image, p: Gradient) -> Image.Image:
 
 
 class RemoveBackground(Op):
-    """Cut out the subject. method: auto (AI model 'rembg' if installed, else corner flood),
-    rembg (needs `pip install ai-media-toolkit[ai]`), corner_flood (removes the plain background
-    connected to the image edges; best for product shots / plain backdrops), or chroma (use chroma_key)."""
-    method: Literal["auto", "rembg", "corner_flood"] = "auto"
+    """Cut out the subject. method: auto (trained AI model, downloaded once; else corner flood),
+    ai (AI model only; model fast | standard | best), rembg (if that package is installed),
+    corner_flood (removes the plain background connected to the image edges; product shots / plain
+    backdrops), or use chroma_key for green screens."""
+    method: Literal["auto", "ai", "rembg", "corner_flood"] = "auto"
+    model: Optional[str] = None
     tolerance: float = 0.12
     feather: float = 1.5
 
 
 def remove_background(im: Image.Image, p: RemoveBackground) -> Image.Image:
     im = to_rgba(im)
+    if p.method in ("auto", "ai"):
+        from . import ai_models as AI
+
+        want = p.model or AI.best_available() or (AI.DEFAULT if p.method == "ai" else None)
+        if want is not None:
+            try:
+                rgb = np.asarray(im.convert("RGB"), np.float32) / 255
+                m = AI.subject(rgb, want)
+                a = np.asarray(im.getchannel("A"), np.float32) / 255 * m
+                out = im.copy()
+                out.putalpha(Image.fromarray(np.clip(a * 255 + 0.5, 0, 255).astype(np.uint8), "L"))
+                return out
+            except MediaError:
+                if p.method == "ai":
+                    raise
     if p.method in ("auto", "rembg"):
         try:
             from rembg import remove  # type: ignore

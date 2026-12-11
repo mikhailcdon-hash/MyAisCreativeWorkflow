@@ -8,7 +8,7 @@ You add it to Claude (or any MCP client) as an MCP server, then just ask:
 > "Make a 5-second animated title card that says SPRING DROP."
 > "Take the pauses out of my talking-head video, add pop-up captions and make a vertical version."
 
-Think of it as Photoshop, Premiere, After Effects and Audition rolled into 80 tools, with
+Think of it as Photoshop, Premiere, After Effects and Audition rolled into 82 tools, with
 plain JSON inputs instead of menus and sliders.
 
 ## Why it's built for AIs
@@ -28,11 +28,11 @@ plain JSON inputs instead of menus and sliders.
 
 | Area | Tools |
 |---|---|
-| Workspace | `workspace_info`, `project_open`, `media_list`, `media_import`, `media_probe`, `media_preview`, `history`, `list_operations`, `doctor` |
+| Workspace | `workspace_info`, `project_open`, `media_list`, `media_import`, `media_probe`, `media_preview`, `history`, `list_operations`, `doctor`, `ai_models` (see, download or remove the trained AI models) |
 | Photos | `image_edit`, `image_batch`, `image_create`, `image_composite`, `image_grid`, `image_remove_background`, `image_convert`, `image_analyze`, `image_compare`, `image_palette`, `image_export_sizes` (every social size in one go), `image_mask_preview` |
-| Video | `video_edit`, `video_trim`, `video_cut`, `video_concat` (with transitions), `video_speed`, `video_speed_ramp`, `video_reverse`, `video_loop` (incl. boomerang), `video_freeze_frame`, `video_add_audio` (replace, mix or duck), `video_extract_audio`, `video_extract_frames`, `video_thumbnails`, `video_from_images` (Ken Burns slideshows), `video_subtitles`, `video_export` (mp4, webm, mov, mkv, gif, and render presets for H.265, AV1, ProRes 422/HQ/4444, DNxHR, lossless FFV1, and HDR10 or HLG HDR that keeps the full range of iPhone and other HDR footage), `video_export_social` (one video to YouTube, Shorts/TikTok/Reels, 4:5 feed and square versions in one go, at platform loudness), `video_detect_scenes`, `video_split`, `video_stack`, `video_green_screen`, `video_multicam` (sync 2-9 camera angles by their sound and cut between them by hand, automatically to whoever is talking, or on a rotation), `video_cutout` (rotoscoping without a green screen: cuts a subject out of every frame, optionally tracking a box around it, onto transparency, a colour, a blurred background or another picture or video, and can save the matte), `video_batch`, `timeline_render` |
+| Video | `video_edit`, `video_trim`, `video_cut`, `video_concat` (with transitions), `video_speed`, `video_speed_ramp`, `video_reverse`, `video_loop` (incl. boomerang), `video_freeze_frame`, `video_add_audio` (replace, mix or duck), `video_extract_audio`, `video_extract_frames`, `video_thumbnails`, `video_from_images` (Ken Burns slideshows), `video_subtitles`, `video_export` (mp4, webm, mov, mkv, gif, and render presets for H.265, AV1, ProRes 422/HQ/4444, DNxHR, lossless FFV1, and HDR10 or HLG HDR that keeps the full range of iPhone and other HDR footage; H.264, H.265 and AV1 are encoded on the graphics card when one works: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync or AMD AMF), `video_export_social` (one video to YouTube, Shorts/TikTok/Reels, 4:5 feed and square versions in one go, at platform loudness), `video_detect_scenes`, `video_split`, `video_stack`, `video_green_screen`, `video_multicam` (sync 2-9 camera angles by their sound and cut between them by hand, automatically to whoever is talking, or on a rotation), `video_cutout` (rotoscoping without a green screen: cuts a subject out of every frame, optionally tracking a box around it, onto transparency, a colour, a blurred background or another picture or video, and can save the matte), `video_batch`, `timeline_render` |
 | Smart editing | `video_track` (follow an object through a shot, like After Effects' tracker, and get keyframes to pin text, blurs or overlays to it), `video_analyze` (understand a long video without watching it: interest over time, shot changes, peak moments, quiet stretches), `video_highlights` (a highlight reel or trailer from the best moments, cut on quiet points), `video_auto_reframe` (landscape to vertical with a crop that follows the people and action, jumping only at scene cuts), `video_jump_cut` (removes pauses), `video_montage` (cuts clips to the music's beat), `video_audiogram` (podcast clips with a live visualiser), `video_auto_captions`, `audio_transcribe`, `edit_by_transcript` (cut filler words, stutters or any phrase by editing the words, like Descript) |
-| Colour | `video_grade` (a colour page like DaVinci Resolve's: a stack of nodes, each with any photo edits, power windows, colour or brightness keys, a window that follows a tracked object, and keyframes on any number), `media_scopes` (waveform, RGB parade, vectorscope with the skin-tone line and histogram, plus plain readings of clipping, colour cast and skin tones), `color_match` (make one shot, photo or video, match another's colours), `lut_create` (turn any photo colour edit into a .cube LUT for Premiere, Resolve, Final Cut or phones), `lut_from_example` (learn a LUT from an original and a graded copy), and the `color_space` op in `image_edit`, `video_edit` and `video_grade` (turns flat camera log footage into normal video, like Resolve's Color Space Transform: Sony S-Log3, ARRI LogC3/LogC4, Panasonic V-Log, Canon Log 2/3, Apple Log, DJI D-Log, Fujifilm F-Log, Nikon N-Log and HLG, with a filmic highlight roll-off; `lut_create` can export it as a .cube) |
+| Colour | `video_hdr_grade` (grades HDR footage in full HDR, like Resolve's HDR palette: 32-bit linear light so highlights keep their range, exposure, white balance, contrast, saturation, ASC CDL, lift/gamma/gain, shadows and highlights, with windows, keyframes and mix, out to HDR10, HLG or a tone-mapped SDR version), `video_grade` (a colour page like DaVinci Resolve's: a stack of nodes, each with any photo edits, power windows, colour or brightness keys, a window that follows a tracked object, and keyframes on any number), `media_scopes` (waveform, RGB parade, vectorscope with the skin-tone line and histogram, plus plain readings of clipping, colour cast and skin tones), `color_match` (make one shot, photo or video, match another's colours), `lut_create` (turn any photo colour edit into a .cube LUT for Premiere, Resolve, Final Cut or phones), `lut_from_example` (learn a LUT from an original and a graded copy), and the `color_space` op in `image_edit`, `video_edit` and `video_grade` (turns flat camera log footage into normal video, like Resolve's Color Space Transform: Sony S-Log3, ARRI LogC3/LogC4, Panasonic V-Log, Canon Log 2/3, Apple Log, DJI D-Log, Fujifilm F-Log, Nikon N-Log and HLG, with a filmic highlight roll-off; `lut_create` can export it as a .cube) |
 | Audio | `audio_edit`, `audio_batch`, `audio_mix` (a multitrack mixer like Audition's: per-track effects, pan, volume automation, mute/solo, music that ducks under a voice, a master bus and a loudness target), `audio_noise_reduction` (noise-print cleanup of hiss, hum and room tone, on audio or a video's sound), `audio_concat`, `audio_cut`, `audio_loop`, `audio_fit_length` (remix a song to an exact length on the beat, keeping its real ending), `audio_split_silence`, `audio_generate`, `audio_speak` (text to speech), `audio_voices`, `audio_analyze` (LUFS, peaks, silence), `audio_beats`, `audio_waveform`, `audio_spectrogram` |
 | Motion graphics and compositing | `motion_render` (keyframed scenes that double as a multi-track compositor, like After Effects or a Premiere sequence: video, image, text and shape layers with in-points, blend modes, per-layer effects with keyframes, layer masks and track mattes, and each clip's own sound mixed in), `motion_preview`, `motion_template` |
 
@@ -42,7 +42,8 @@ color_balance, white_balance, hsl (per-colour hue/saturation/lightness), split_t
 replace_color, color_match (copy the look of another photo), dehaze, filter (looks), lut (.cube files);
 **masks and selective edits** (`selective` applies any edits only inside a rectangle, ellipse, gradient, brightness,
 colour or image mask, feathered, or an automatic **subject** or **sky** selection like Lightroom's Select
-Subject and Select Sky, with edges snapped to hair and branches; the same masks work as windows in `video_grade`); blur (gaussian, box, motion, tilt-shift), sharpen, denoise, heal (remove
+Subject and Select Sky, with edges snapped to hair and branches; the subject comes from a trained AI model, see
+[AI models](#ai-models); the same masks work as windows in `video_grade`); blur (gaussian, box, motion, tilt-shift), sharpen, denoise, heal (remove
 spots and small objects), content_aware_fill (remove bigger objects and rebuild the area from real texture
 around it, like Photoshop's Content-Aware Fill), redact (blur, pixelate or black-box faces/plates), vignette, grain, bloom, pixelate,
 halftone, threshold, glitch, stylize; text (auto-fits the frame), shape, gradient, overlay (blend modes),
@@ -97,11 +98,32 @@ Check everything is found:
 ai-media-toolkit --check
 ```
 
-Optional AI background removal (downloads a ~170 MB model the first time it runs):
+### AI models
 
-```bash
-pipx install ".[ai]"      # without it, remove_background uses a simple edge-colour method
-```
+Subject selection, background removal and video cutouts use a trained neural network, like Photoshop's
+Select Subject. The model files are big, so they are not in this repo: the first time one is needed it is
+downloaded from its official release (the rembg project's ONNX builds on GitHub), checked against a SHA-256
+checksum and kept in `~/.cache/ai-media-toolkit/models`, so it only happens once and then works offline.
+
+| Model | Size | Licence | Use |
+|---|---|---|---|
+| `standard` (default): IS-Net general use ([DIS](https://github.com/xuebinqin/DIS)) | 179 MB | Apache-2.0 | Good all-rounder, about 1 s a photo on a laptop CPU |
+| `fast`: U²-Net small ([U-2-Net](https://github.com/xuebinqin/U-2-Net)) | 4.6 MB | Apache-2.0 | Quick, softer edges; handy for long videos |
+| `best`: BiRefNet Swin-tiny ([BiRefNet](https://github.com/ZhengPeng7/BiRefNet)) | 224 MB | MIT | Sharpest hair and fine edges; about 10 s a photo and ~7 GB of memory on CPU |
+
+Ask Claude to run `ai_models` with `action: "download"` to fetch one ahead of time. Pick one per edit with
+`model` (`"model": "best"` in a subject mask, or `image_remove_background(method="ai", model="best")`), or set
+`AI_MEDIA_SUBJECT_MODEL` to a model name or to the path of your own salient-object `.onnx` file. Set
+`AI_MEDIA_NO_DOWNLOAD=1` to never download; without a model, masks fall back to a built-in colour and edge
+method. `AI_MEDIA_MODEL_DIR` moves the cache. On a Mac with Apple silicon or a PC with an NVIDIA card, the
+models run on the graphics chip when your onnxruntime build supports it (`doctor` shows which).
+
+### Graphics card encoding
+
+`video_export` uses the graphics card for H.264, H.265 and AV1 when one works (`hardware: "auto"`, the
+default), which is many times faster than the CPU. `hardware: "off"` uses the CPU, which gives slightly
+smaller files at the same quality. Set `AI_MEDIA_HARDWARE=auto` to use the graphics card for the toolkit's
+in-between renders too.
 
 Optional speech-to-text for transcripts and automatic captions (the first run downloads the speech model):
 
@@ -202,7 +224,7 @@ pytest
 ```
 
 The tests generate their own sample photos, clips, music and subtitles, then run every tool against them,
-including a real MCP session over stdio. All 327 pass on Linux with FFmpeg 6.1. Transcription and system
+including a real MCP session over stdio. All 340 pass on Linux with FFmpeg 6.1 (the real AI-model tests run when `AI_MEDIA_TEST_MODEL_DIR` points at downloaded models; they never download). Transcription and system
 voices are tested with stand-ins, because the test machine has neither a speech model nor a voice installed.
 
 ## Limits
@@ -212,10 +234,10 @@ voices are tested with stand-ins, because the test machine has neither a speech 
   transcription downloads the speech model once. Text-to-speech uses the computer's own voices, which sound
   fine for drafts and scratch narration but aren't studio quality.
 - Pop-up captions and motion graphics are drawn frame by frame, so a long video takes a few minutes.
-- AI background removal needs the optional `[ai]` install; the built-in fallback works best on plain backgrounds.
-- The automatic subject and sky masks work from colour and contrast unless `rembg` is installed or you point
-  `model` (or `AI_MEDIA_SUBJECT_MODEL`) at a salient-object ONNX model you already have. Without one, busy
-  scenes and people in front of similar colours are hit and miss. Nothing is downloaded for you.
+- The AI subject models download once (5 to 224 MB). Offline, or with `AI_MEDIA_NO_DOWNLOAD=1`, masks fall back
+  to a colour and contrast method that is hit and miss on busy scenes. The sky mask is always the built-in one.
+- AI cutouts on video run the model on every frame: with `standard` that is about a second a frame on a CPU,
+  so use `"model": "fast"` for long clips.
 - Reversing a video loads it into memory, so it is limited to clips under 2 minutes.
 - Big renders take as long as FFmpeg takes; calls wait until the file is written.
 

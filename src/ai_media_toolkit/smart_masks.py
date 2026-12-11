@@ -7,9 +7,10 @@ Without extra downloads these work from the picture itself:
   towards the middle), kept as the biggest connected shapes with holes filled.
 Both are then snapped to real edges with a guided filter, so hair and branches get soft, accurate edges.
 
-For people and busy scenes a neural network does better. If `rembg` is installed it is used for the subject,
-or point `model` (or the AI_MEDIA_SUBJECT_MODEL environment variable) at a salient-object ONNX model you
-already have, such as U^2-Net, IS-Net or BiRefNet exported to ONNX. Nothing is downloaded by this toolkit.
+For people and busy scenes a trained neural network does much better, so the subject mask uses one by default
+(see ai_models: IS-Net, U^2-Net or BiRefNet, downloaded once from the official release with a checksum).
+If the model can't be had (offline, AI_MEDIA_NO_DOWNLOAD=1), it falls back to the built-in method above.
+`model` can also be the path of your own salient-object ONNX file, or 'rembg' uses that package if installed.
 """
 
 from __future__ import annotations
@@ -210,66 +211,65 @@ def _saliency(rgb: np.ndarray, refine: bool) -> np.ndarray:
 
 
 def _onnx_subject(rgb: np.ndarray, model: Path) -> np.ndarray:
-    try:
-        import onnxruntime as ort  # type: ignore
-    except ImportError:
-        raise MediaError("Using an ONNX model needs onnxruntime (pip install onnxruntime).") from None
+    from . import ai_models as AI
+
     if not model.is_file():
         raise MediaError(f"Model file not found: {model}")
-    sess = _session(str(model))
-    inp = sess.get_inputs()[0]
-    shape = inp.shape
-    side_h = shape[2] if len(shape) == 4 and isinstance(shape[2], int) else 320
-    side_w = shape[3] if len(shape) == 4 and isinstance(shape[3], int) else side_h
-    h, w = rgb.shape[:2]
-    im = Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB").resize((side_w, side_h), Image.BILINEAR)
-    x = np.asarray(im, np.float32) / 255
-    x = (x - np.array([0.485, 0.456, 0.406], np.float32)) / np.array([0.229, 0.224, 0.225], np.float32)
-    x = x.transpose(2, 0, 1)[None].astype(np.float32)
-    out = np.asarray(sess.run(None, {inp.name: x})[0], np.float32)
-    while out.ndim > 2:
-        out = out[0]
-    lo, hi = float(out.min()), float(out.max())
-    if lo < 0 or hi > 1:  # logits
-        out = 1 / (1 + np.exp(-out)) if (hi - lo) > 4 else (out - lo) / max(1e-6, hi - lo)
-    return np.clip(_resize(out, (w, h)), 0, 1)
+    return AI.run_matte(rgb, model)
 
 
-_SESSIONS: dict[str, object] = {}
+def _looks_like_path(name: str) -> bool:
+    return name.lower().endswith(".onnx") or "/" in name or "\\" in name
 
 
-def _session(path: str):
-    import onnxruntime as ort  # type: ignore
+def subject_mask_ex(rgb: np.ndarray, *, method: str = "auto", model=None,
+                    refine: bool = True) -> tuple[np.ndarray, str]:
+    """Mask of the main subject and a note of what made it.
+    method: auto (trained AI model, else built-in), ai (model only), saliency (built-in), rembg, model (a file).
+    model: fast | standard | best, or the path of an ONNX file."""
+    from . import ai_models as AI
 
-    if path not in _SESSIONS:
-        _SESSIONS[path] = ort.InferenceSession(path, providers=ort.get_available_providers())
-    return _SESSIONS[path]
-
-
-def subject_mask(rgb: np.ndarray, *, method: str = "auto", model: Optional[Path] = None,
-                 refine: bool = True) -> np.ndarray:
-    """HxW float mask of the main subject. method: auto, saliency, rembg or model."""
-    env = os.environ.get("AI_MEDIA_SUBJECT_MODEL")
-    if model is None and env:
-        model = Path(env).expanduser()
-    if method == "model" or (method == "auto" and model is not None):
-        if model is None:
-            raise MediaError("method 'model' needs model: the path of a salient-object ONNX model "
-                             "(or set AI_MEDIA_SUBJECT_MODEL).")
-        return _onnx_subject(rgb, model)
-    if method in ("auto", "rembg"):
+    if method not in ("auto", "ai", "saliency", "rembg", "model"):
+        raise MediaError("subject method is auto, ai, saliency, rembg or model.")
+    env = os.environ.get("AI_MEDIA_SUBJECT_MODEL", "").strip()
+    name = str(model) if model is not None else (env or None)
+    if name is not None and (isinstance(model, Path) or _looks_like_path(name)):
+        path = Path(name).expanduser()
+        if method in ("auto", "ai", "model"):
+            return _onnx_subject(rgb, path), f"model file {path.name}"
+    elif method == "model":
+        raise MediaError("method 'model' needs model: the path of a salient-object ONNX file "
+                         "(or use method 'ai' with model fast, standard or best).")
+    if method == "rembg":
         try:
             from rembg import remove  # type: ignore
-
-            im = Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB")
-            return np.asarray(remove(im).getchannel("A"), np.float32) / 255
         except ImportError:
-            if method == "rembg":
-                raise MediaError("rembg is not installed (pip install 'ai-media-toolkit[ai]'); "
-                                 "use method 'saliency' or a model file.") from None
-    if method not in ("auto", "saliency", "rembg", "model"):
-        raise MediaError("subject method is auto, saliency, rembg or model.")
-    return _saliency(rgb, refine)
+            raise MediaError("rembg is not installed; use method 'ai' (built in) or 'saliency'.") from None
+        im = Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB")
+        return np.asarray(remove(im).getchannel("A"), np.float32) / 255, "rembg"
+    if method in ("auto", "ai"):
+        want = name if name is not None else AI.best_available()
+        if method == "ai" and want is None:
+            want = AI.DEFAULT
+        if want is not None:
+            try:
+                s = AI.spec(want)
+                m = AI.subject(rgb, s.name)
+                h, w = rgb.shape[:2]
+                if refine and max(h, w) > s.side * 1.5:  # snap an upscaled matte to the real edges
+                    guide = (rgb[..., 0] * 0.299 + rgb[..., 1] * 0.587 + rgb[..., 2] * 0.114).astype(np.float32)
+                    m = np.clip(guided_filter(guide, m, max(2, round(max(h, w) / 400)), 1e-3), 0, 1)
+                return m.astype(np.float32), f"AI model ({s.name})"
+            except MediaError as e:
+                if method == "ai":
+                    raise
+                return _saliency(rgb, refine), f"built-in (AI model unavailable: {e})"
+    return _saliency(rgb, refine), "built-in"
+
+
+def subject_mask(rgb: np.ndarray, *, method: str = "auto", model=None, refine: bool = True) -> np.ndarray:
+    """HxW float mask of the main subject (see subject_mask_ex)."""
+    return subject_mask_ex(rgb, method=method, model=model, refine=refine)[0]
 
 
 def describe_mask(m: np.ndarray) -> dict:
@@ -285,4 +285,4 @@ def describe_mask(m: np.ndarray) -> dict:
     return info
 
 
-__all__ = ["sky_mask", "subject_mask", "guided_filter", "describe_mask", "math"]
+__all__ = ["sky_mask", "subject_mask", "subject_mask_ex", "guided_filter", "describe_mask", "math"]

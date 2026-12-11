@@ -44,8 +44,9 @@ class Mask(BaseModel):
     color: pixels near color within tolerance (0-1);
     alpha: the image's own transparency (the subject of a cutout);
     image: a greyscale mask file (white = selected);
-    subject: the main subject, found automatically (like Lightroom's Select Subject). method auto (rembg or a
-      model if available, else saliency), saliency, rembg or model (model = path of a salient-object .onnx);
+    subject: the main subject, found automatically (like Photoshop's Select Subject). method auto (trained AI
+      model, downloaded once; built-in colour/edge method if it can't be had), ai (AI only), saliency (built-in),
+      rembg, or model. model: fast | standard (default) | best, or the path of your own salient-object .onnx;
     sky: the sky, found automatically (blue, overcast or sunset), including gaps between branches.
       sensitivity 0-1 takes in more hazy sky. refine (default true) snaps subject and sky edges to the photo.
     feather (px) softens the edge; invert flips it."""
@@ -68,7 +69,7 @@ class Mask(BaseModel):
     color: Color = None
     tolerance: float = 0.2
     path: Optional[str] = None
-    method: Literal["auto", "saliency", "rembg", "model"] = "auto"
+    method: Literal["auto", "ai", "saliency", "rembg", "model"] = "auto"
     model: Optional[str] = None
     sensitivity: float = Field(0.5, ge=0, le=1)
     refine: bool = True
@@ -129,7 +130,12 @@ def build_mask(im: Image.Image, m: Mask, resolve: Callable[[str], Path] | None =
         else:
             model = None
             if m.model:
-                model = resolve(m.model) if resolve is not None else Path(m.model).expanduser()
+                from .smart_masks import _looks_like_path
+
+                if not _looks_like_path(m.model):
+                    model = m.model
+                else:
+                    model = resolve(m.model) if resolve is not None else Path(m.model).expanduser()
             arr = SM.subject_mask(rgb, method=m.method, model=model, refine=m.refine)
     else:  # image
         if not m.path or resolve is None:

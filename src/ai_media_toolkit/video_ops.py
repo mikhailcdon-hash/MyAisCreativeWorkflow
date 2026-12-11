@@ -83,7 +83,10 @@ def encode_args(out: Path, *, crf: int = 18, preset: str = "medium", audio: bool
         if audio:
             args += ["-c:a", "pcm_s16le"]
     else:
-        args += ["-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p"]
+        from . import hwaccel as HW
+
+        hv = HW.video_args("h264", crf) if ext in (".mp4", ".m4v", ".mov", ".mkv") else None
+        args += hv[1] if hv else ["-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p"]
         if ext in (".mp4", ".m4v", ".mov"):
             args += ["-movflags", "+faststart"]
         if audio:
@@ -907,8 +910,9 @@ def hdr_filter(info: dict[str, Any], key: str, sdr_white: float = 203.0, peak: f
     if tin == want:  # already in that form: keep the signal, just make sure it's tagged and 10-bit
         return f"zscale=tin={tin}:pin={pin}:min={mi}:t={want}:p=bt2020:m=bt2020nc:r=tv,format=yuv420p10le"
     npl = sdr_white if tin == "bt709" else peak
-    return (f"zscale=tin={tin}:pin={pin}:min={mi}:rin=tv:t=linear:npl={npl},format=gbrpf32le,"
-            f"zscale=p=bt2020:t={want}:m=bt2020nc:r=tv:npl={npl},format=yuv420p10le")
+    # one zscale call: splitting it (to linear, then on) fails on untagged clips with "no path between colorspaces"
+    return (f"zscale=tin={tin}:pin={pin}:min={mi}:rin=tv:t={want}:p=bt2020:m=bt2020nc:r=tv:npl={npl},"
+            "format=yuv420p10le")
 
 
 def hdr_args(key: str, peak: float = 1000.0) -> list[str]:
@@ -925,7 +929,10 @@ def hdr_args(key: str, peak: float = 1000.0) -> list[str]:
 
 def export_codec(src: Path, out: Path, key: str, *, width: Optional[int] = None, fps: Optional[float] = None,
                  crf: int = 20, preset: str = "medium", start: Optional[float] = None,
-                 duration: Optional[float] = None, sdr_white: float = 203.0) -> Path:
+                 duration: Optional[float] = None, sdr_white: float = 203.0, hardware: Optional[str] = "off",
+                 report: Optional[dict] = None) -> Path:
+    """Encode with a delivery/mastering codec. hardware auto|on|off uses the graphics card for
+    h264/h265/av1 when it works. `report` (a dict) is filled with the encoder used."""
     info = probe(src)
     pre = (["-ss", str(start)] if start else []) + ["-i", str(src)] + (["-t", str(duration)] if duration else [])
     filt = []
@@ -951,6 +958,19 @@ def export_codec(src: Path, out: Path, key: str, *, width: Optional[int] = None,
             del cargs[i:i + 2]
         cargs = cargs[:cargs.index("-c:a")] + hdr_args(key) + cargs[cargs.index("-c:a"):] if "-c:a" in cargs \
             else cargs + hdr_args(key)
+    encoder = cargs[cargs.index("-c:v") + 1]
+    if key not in HDR_CODECS:
+        from . import hwaccel as HW
+
+        hv = HW.video_args(key, crf, hardware)
+        if hv:
+            encoder, vargs = hv
+            tail = cargs[cargs.index("-c:a"):] if "-c:a" in cargs else (["-an"] if "-an" in cargs else [])
+            box = ["-movflags", "+faststart"] if out.suffix.lower() in (".mp4", ".mov", ".m4v") else []
+            cargs = vargs + box + tail
+    if report is not None:
+        report["encoder"] = encoder
+        report["gpu"] = encoder.split("_")[-1] in ("videotoolbox", "nvenc", "qsv", "amf")
     run_ffmpeg(args + cargs + [str(out)])
     return out
 

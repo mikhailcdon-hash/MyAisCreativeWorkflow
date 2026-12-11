@@ -14,10 +14,11 @@ dependencies = [
   "pillow>=10.1",
   "numpy>=1.24",
   "pydantic>=2.5",
+  "onnxruntime>=1.16",
 ]
 
 [project.optional-dependencies]
-ai = ["rembg[cpu]>=2.0.50"]
+ai = ["onnxruntime>=1.16"]  # kept for older install commands; now part of the main install
 transcribe = ["faster-whisper>=1.0"]
 dev = ["pytest>=7"]
 

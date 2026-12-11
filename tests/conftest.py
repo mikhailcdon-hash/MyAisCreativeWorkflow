@@ -15,6 +15,14 @@ from ai_media_toolkit.core import Workspace
 from ai_media_toolkit.server import build_server
 
 
+@pytest.fixture(autouse=True)
+def _no_model_downloads(tmp_path_factory, monkeypatch):
+    """Tests never download AI models; they use the built-in masks unless a test opts in."""
+    monkeypatch.setenv("AI_MEDIA_NO_DOWNLOAD", "1")
+    monkeypatch.setenv("AI_MEDIA_MODEL_DIR", str(tmp_path_factory.getbasetemp() / "no-models"))
+    monkeypatch.delenv("AI_MEDIA_SUBJECT_MODEL", raising=False)
+
+
 def ff(*args: str) -> None:
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args], check=True)
 
