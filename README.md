@@ -50,7 +50,7 @@ watermark (single or tiled), border, drop_shadow, outline, chroma_key, opacity, 
 mirror, letterbox, zoom (slow push-in), shake, stabilize (two-pass when available); adjust, color_balance,
 white_balance, hsl, split_tone, curves, lut, color_ops (any photo colour edit, applied to video), filter,
 posterize; blur, sharpen, denoise, vignette, grain, pixelate,
-glow, chromatic_aberration, glitch, vhs, motion_blur, trails, edges, redact (blur moving regions); fade, fps,
+glow, chromatic_aberration, glitch, vhs, motion_blur, trails, edges, redact (blur moving regions); fade, fps (with smooth in-between frames for 24 to 60),
 text, overlay (logos, picture-in-picture), timecode, progress_bar; volume, mute, normalize_audio. Transitions
 include fade, dissolve, wipes, slides, circleopen and the rest of FFmpeg's xfade set.
 
