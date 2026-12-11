@@ -145,6 +145,7 @@ The server also ships five ready-made recipes (MCP prompts). In Claude Code they
       inputs/        files copied in with media_import (a file, a folder, a pattern like *.mp4, or a list)
       outputs/       every result
       tmp/           scratch, cleaned after each call
+      cache/         normal-range copies of HDR videos (safe to delete)
       history.jsonl  log of every edit
 ```
 
@@ -154,7 +155,9 @@ workspace unless you set `AI_MEDIA_ALLOW_ANY_OUTPUT=1`. If FFmpeg lives somewher
 
 iPhone media works as-is: portrait videos stored sideways with a rotate flag are treated upright, and HEIC
 photos open through macOS's built-in converter (or `pip install pillow-heif` on other systems). Edited HEIC
-photos are saved as JPG.
+photos are saved as JPG. HDR video (iPhone HLG, HDR10) is converted once to a normal-range copy in the
+project's `cache/` folder and edited from there, so results don't come out grey; set `AI_MEDIA_KEEP_HDR=1` to
+skip that.
 
 Long jobs (a 10-minute reframe, a big export) send a short "still working" progress note every 5 seconds
 to clients that ask for progress, so they aren't mistaken for a hang. Each call runs on its own worker
@@ -192,7 +195,7 @@ pytest
 ```
 
 The tests generate their own sample photos, clips, music and subtitles, then run every tool against them,
-including a real MCP session over stdio. All 269 pass on Linux with FFmpeg 6.1. Transcription and system
+including a real MCP session over stdio. All 270 pass on Linux with FFmpeg 6.1. Transcription and system
 voices are tested with stand-ins, because the test machine has neither a speech model nor a voice installed.
 
 ## Limits

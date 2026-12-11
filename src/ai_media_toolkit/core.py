@@ -430,6 +430,9 @@ def probe(path: Path) -> dict[str, Any]:
             info["fps"] = None
         if v.get("nb_frames"):
             info["frames"] = int(v["nb_frames"])
+        trc = v.get("color_transfer")
+        if trc in ("smpte2084", "arib-std-b67"):  # PQ (HDR10 / Dolby Vision) or HLG (iPhone HDR)
+            info["hdr"] = "PQ" if trc == "smpte2084" else "HLG"
         rot = None
         for sd in v.get("side_data_list", []) or []:
             if "rotation" in sd:

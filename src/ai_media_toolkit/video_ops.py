@@ -17,6 +17,44 @@ from .core import MediaError, ffmpeg_capture, ffmpeg_color, ffmpeg_has_filter, p
 Resolver = Callable[[str], Path]
 TmpMaker = Callable[[str], Path]
 
+SDR_FILTER = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+              "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+def sdr_version(src: Path, cache_dir: Path) -> Path:
+    """HDR video (iPhone HLG, HDR10) looks grey and flat once squeezed into normal video. Make a normal-range
+    copy once (kept in the project's cache/ folder) and edit that, so every tool shows the colours people see.
+    Non-HDR files come back unchanged. Set AI_MEDIA_KEEP_HDR=1 to skip this."""
+    import hashlib
+    import os
+
+    src = Path(src)
+    if os.environ.get("AI_MEDIA_KEEP_HDR") or src.suffix.lower() not in (".mov", ".mp4", ".m4v", ".mkv", ".webm"):
+        return src
+    try:
+        info = probe(src)
+    except MediaError:
+        return src
+    if not info.get("hdr") or not ffmpeg_has_filter("zscale") or not ffmpeg_has_filter("tonemap"):
+        return src
+    st = src.stat()
+    key = hashlib.sha1(f"{src.resolve()}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()[:10]
+    out = cache_dir / f"sdr-{key}" / f"{src.stem}.mp4"  # same name as the original, so output names stay clean
+    if out.exists() and out.stat().st_size > 0:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name(f".{src.stem}.part.mp4")
+    audio = ["-c:a", "copy"] if info.get("audio_codec") == "aac" else ["-c:a", "aac", "-b:a", "256k"]
+    try:
+        run_ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-vf", SDR_FILTER, "-c:v", "libx264",
+                    "-crf", "14", "-preset", "medium", "-color_primaries", "bt709", "-color_trc", "bt709",
+                    "-colorspace", "bt709", *audio, "-movflags", "+faststart", str(part)])
+    except MediaError:
+        part.unlink(missing_ok=True)
+        return src  # an unusual file: edit the original rather than fail
+    part.replace(out)
+    return out
+
 XFADE_TRANSITIONS = [
     "fade", "fadeblack", "fadewhite", "fadegrays", "dissolve", "wipeleft", "wiperight", "wipeup", "wipedown",
     "wipetl", "wipetr", "wipebl", "wipebr", "slideleft", "slideright", "slideup", "slidedown", "smoothleft",

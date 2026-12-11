@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from ai_media_toolkit import video_ops as V
@@ -199,3 +201,28 @@ def test_phone_video_with_rotate_flag(call, tmp_path):
     assert (r["info"]["width"], r["info"]["height"]) == (180, 180)
     r = call("video_thumbnails", input=str(rot), count=1)
     assert r["info"]["width"] <= 180
+
+
+def test_hdr_iphone_video_is_edited_in_normal_range(call, tmp_path, ws):
+    """iPhone HDR (HLG, 10-bit HEVC) gets a normal-range copy once, so edits don't come out grey."""
+    import subprocess
+    from ai_media_toolkit.core import ffmpeg_has_filter
+    if not (ffmpeg_has_filter("zscale") and ffmpeg_has_filter("tonemap")):
+        pytest.skip("this ffmpeg has no zscale/tonemap")
+    src = tmp_path / "IMG_HDR.mov"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=1",
+                    "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params",
+                    "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+                    "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc",
+                    str(src)], check=True)
+    assert call("media_probe", path=str(src))["hdr"] == "HLG"
+    r = call("video_edit", input=str(src), operations=[{"op": "text", "text": "Hi"}])
+    assert Path(r["output"]).name == "IMG_HDR.edit.mp4"
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries",
+                          "stream=pix_fmt,color_transfer", "-of", "csv=p=0", r["output"]],
+                         capture_output=True, text=True).stdout
+    assert "arib-std-b67" not in out and "10le" not in out
+    cached = list((ws.project_dir / "cache").rglob("IMG_HDR.mp4"))
+    assert len(cached) == 1
+    call("video_trim", input=str(src), start=0, end=0.5)  # second use reuses the same copy
+    assert len(list((ws.project_dir / "cache").rglob("*.mp4"))) == 1

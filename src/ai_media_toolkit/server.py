@@ -119,7 +119,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
     mcp.tool = tool_decorator  # type: ignore[method-assign]
 
     def res(path: str) -> Path:
-        return ws.resolve_input(path)
+        return V.sdr_version(ws.resolve_input(path), ws.project_dir / "cache")
 
     def done(tool: str, params: dict[str, Any], inputs: list[Path], outputs: list[Path], **extra: Any) -> dict[str, Any]:
         ws.log(tool, params, inputs, outputs)
@@ -210,8 +210,9 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
 
     @mcp.tool()
     def media_probe(path: str) -> dict[str, Any]:
-        """Read a media file's properties: kind, width, height, duration, fps, codecs, audio channels, size."""
-        return probe(res(path))
+        """Read a media file's properties: kind, width, height, duration, fps, codecs, audio channels, size.
+        hdr: 'HLG' or 'PQ' marks HDR video; tools edit a normal-range copy of it so colours look right."""
+        return probe(ws.resolve_input(path))
 
     @mcp.tool()
     def media_preview(path: str, frames: int = 6, max_size: int = 900, time: Optional[float] = None) -> Any:
@@ -687,7 +688,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         paths: list[Path] = []
         for pat in inputs:
             hits = sorted(glob.glob(str(ws.project_dir / pat))) if any(c in pat for c in "*?[") else []
-            paths += [Path(h) for h in hits] if hits else [res(pat)]
+            paths += [V.sdr_version(Path(h), ws.project_dir / "cache") for h in hits] if hits else [res(pat)]
         if not paths:
             raise MediaError("No input clips matched")
         outs, errors = [], []
@@ -876,7 +877,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         paths: list[Path] = []
         for pat in patterns:
             hits = sorted(glob.glob(str(ws.project_dir / pat))) if any(c in pat for c in "*?[") else []
-            paths += [Path(h) for h in hits] if hits else [res(pat)]
+            paths += [V.sdr_version(Path(h), ws.project_dir / "cache") for h in hits] if hits else [res(pat)]
         return paths
 
     def rel(p: Path) -> str:
