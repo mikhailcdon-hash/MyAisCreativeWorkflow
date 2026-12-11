@@ -144,8 +144,24 @@ class Workspace:
         for c in candidates:
             if c.exists():
                 return c.resolve()
+        hint = ""
+        try:
+            import difflib
+
+            known = {}
+            for sub in ("inputs", "outputs"):
+                d = self.project_dir / sub
+                if d.is_dir():
+                    for f in d.rglob("*"):
+                        if f.is_file() and len(known) < 2000:
+                            known.setdefault(f.name, f"{sub}/{f.relative_to(d).as_posix()}")
+            close = difflib.get_close_matches(p.name, list(known), n=3, cutoff=0.6)
+            if close:
+                hint = " Did you mean " + " or ".join(repr(known[c]) for c in close) + "?"
+        except OSError:
+            pass
         raise MediaError(
-            f"Input not found: {path!r}. Relative paths are looked up in the project folder "
+            f"Input not found: {path!r}.{hint} Relative paths are looked up in the project folder "
             f"({self.project_dir}), its inputs/ and outputs/. Use media_list to see available files."
         )
 

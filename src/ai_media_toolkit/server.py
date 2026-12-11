@@ -117,16 +117,49 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return ws.list_media(subdir)
 
     @mcp.tool()
-    def media_import(source: str, name: Optional[str] = None) -> dict[str, Any]:
-        """Copy a file (absolute path, or ~/path) into the project's inputs/ folder. The original is untouched."""
-        src = Path(source).expanduser().resolve()
-        if not src.is_file():
-            raise MediaError(f"No file at {source}")
-        dest = ws.project_dir / "inputs" / (name or src.name)
-        if dest.exists():
-            dest = dest.with_name(f"{dest.stem}-copy{dest.suffix}")
-        shutil.copy2(src, dest)
-        return done("media_import", {"source": source}, [src], [dest])
+    def media_import(source: str, name: Optional[str] = None, sources: Optional[list[str]] = None) -> dict[str, Any]:
+        """Copy files into the project's inputs/ folder (originals are untouched). source can be a file, a folder
+        (its photos, videos, audio, subtitles and LUTs) or a pattern like '~/Movies/trip/*.mp4'; sources takes
+        several. name renames a single file. Files already there get a numbered name instead of being replaced."""
+        from .core import AUDIO_EXTS, VIDEO_EXTS
+
+        media_exts = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS | {".srt", ".vtt", ".cube", ".json"}
+        files: list[Path] = []
+        for item in [source, *(sources or [])]:
+            if not item:
+                continue
+            pat = os.path.expanduser(str(item))
+            if any(c in pat for c in "*?["):
+                hits = [Path(h) for h in sorted(glob.glob(pat)) if Path(h).is_file()]
+            else:
+                p = Path(pat).resolve()
+                if p.is_dir():
+                    hits = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in media_exts)
+                elif p.is_file():
+                    hits = [p]
+                else:
+                    raise MediaError(f"No file or folder at {item}")
+            if not hits:
+                raise MediaError(f"Nothing to import from {item}")
+            files += hits
+        if name and len(files) > 1:
+            raise MediaError("name can only rename a single file; leave it out when importing several.")
+        if len(files) > 500:
+            raise MediaError(f"That's {len(files)} files; import at most 500 at a time.")
+        outs = []
+        inputs_dir = ws.project_dir / "inputs"
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+        for src in files:
+            dest = inputs_dir / (name or src.name)
+            k = 1
+            while dest.exists():
+                dest = inputs_dir / f"{Path(name or src.name).stem}-{k}{src.suffix}"
+                k += 1
+            shutil.copy2(src, dest)
+            outs.append(dest)
+        result = done("media_import", {"source": source, "sources": sources}, files, outs)
+        result["imported"] = [f"inputs/{o.name}" for o in outs]
+        return result
 
     @mcp.tool()
     def media_probe(path: str) -> dict[str, Any]:
@@ -1370,12 +1403,13 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         to place over footage with video_overlay. Returns the scene JSON (edit it and call motion_render for
         custom versions) and, if render=true, the rendered video."""
         scene = M.template(name, {**(params or {}), "_resolve": res})
-        result: dict[str, Any] = {"scene": scene}
+        result: dict[str, Any] = {}
         if render:
             ext = ".mov" if scene.get("transparent") else ".mp4"
             out = ws.output_path(output, stem=name, op="template", ext=ext)
             M.render(scene, out, res, ws.tmp_file)
             result.update(done("motion_template", {"name": name, "params": params}, [], [out]))
+        result["scene"] = scene
         return result
 
     # ================================================================ recipes (MCP prompts)

@@ -26,6 +26,30 @@ def test_workspace_tools(call, ws, tmp_path):
     assert d["ffmpeg"] and d["filters"]["xfade"]
 
 
+def test_import_folders_patterns_and_lists(call, tmp_path):
+    from PIL import Image
+    shoot = tmp_path / "shoot"
+    shoot.mkdir()
+    for n in ("a.jpg", "b.jpg", "c.png"):
+        Image.new("RGB", (8, 8), "blue").save(shoot / n)
+    (shoot / "notes.txt").write_text("not media")
+    r = call("media_import", source=str(shoot))
+    assert sorted(r["imported"]) == ["inputs/a.jpg", "inputs/b.jpg", "inputs/c.png"]
+    r = call("media_import", source=str(shoot / "*.jpg"))
+    assert sorted(r["imported"]) == ["inputs/a-1.jpg", "inputs/b-1.jpg"]
+    r = call("media_import", source=str(shoot / "a.jpg"), sources=[str(shoot / "c.png")])
+    assert sorted(r["imported"]) == ["inputs/a-2.jpg", "inputs/c-1.png"]
+    with pytest.raises(Exception) as e:
+        call("media_import", source=str(shoot), name="x.jpg")
+    assert "single file" in str(e.value)
+    with pytest.raises(Exception) as e:
+        call("media_import", source=str(tmp_path / "missing"))
+    assert "No file or folder" in str(e.value)
+    with pytest.raises(Exception) as e:
+        call("media_import", source=str(shoot / "*.mov"))
+    assert "Nothing to import" in str(e.value)
+
+
 def test_preview_returns_images(call):
     for p in ("inputs/photo.jpg", "inputs/clip1.mp4", "inputs/music.wav"):
         content = call("media_preview", path=p)
@@ -135,3 +159,13 @@ def test_parallel_calls_keep_their_own_temp_files(call, ws):
     assert all(r["ok"] for r in results)
     tmp = ws.project_dir / "tmp"
     assert not tmp.exists() or not any(tmp.iterdir())  # every call cleaned up after itself
+
+
+def test_helpful_errors_for_wrong_name_and_wrong_kind(call):
+    call("image_convert", input="inputs/photo.jpg", output="photo_final.png")
+    with pytest.raises(Exception) as e:
+        call("media_probe", path="outputs/photo-final.png")
+    assert "Did you mean 'outputs/photo_final.png'" in str(e.value)
+    with pytest.raises(Exception) as e:
+        call("image_edit", input="inputs/clip1.mp4", operations=[{"op": "filter", "name": "grayscale"}])
+    assert "is a video, not an image" in str(e.value)

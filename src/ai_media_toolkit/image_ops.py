@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .core import MediaError, load_font, parse_color, explain_params
+from .core import MediaError, explain_params, kind_of, load_font, parse_color
 
 Color = Any  # "#rrggbb", "#rrggbbaa", "red", [r,g,b] or [r,g,b,a]
 
@@ -1104,6 +1104,13 @@ def load_image(path: Path) -> Image.Image:
         im.load()
         return im
     except Exception as e:  # noqa: BLE001
+        kind = kind_of(path)
+        if kind == "video":
+            raise MediaError(f"{path.name} is a video, not an image. Use video_edit for the whole clip, or "
+                             f"video_extract_frames / video_thumbnails to get a still to edit.") from e
+        if kind == "audio":
+            raise MediaError(f"{path.name} is an audio file, not an image. Use audio_edit, or "
+                             f"audio_waveform for a picture of it.") from e
         raise MediaError(f"Could not open image {path}: {e}") from e
 
 

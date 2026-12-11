@@ -142,7 +142,7 @@ The server also ships five ready-made recipes (MCP prompts). In Claude Code they
 ~/AIMediaWorkspace/                  (change with AI_MEDIA_WORKSPACE or --workspace)
   projects/
     default/
-      inputs/        files copied in with media_import
+      inputs/        files copied in with media_import (a file, a folder, a pattern like *.mp4, or a list)
       outputs/       every result
       tmp/           scratch, cleaned after each call
       history.jsonl  log of every edit
@@ -184,7 +184,7 @@ pytest
 ```
 
 The tests generate their own sample photos, clips, music and subtitles, then run every tool against them,
-including a real MCP session over stdio. All 262 pass on Linux with FFmpeg 6.1. Transcription and system
+including a real MCP session over stdio. All 264 pass on Linux with FFmpeg 6.1. Transcription and system
 voices are tested with stand-ins, because the test machine has neither a speech model nor a voice installed.
 
 ## Limits
