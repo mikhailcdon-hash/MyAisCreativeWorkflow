@@ -6,8 +6,9 @@ You add it to Claude (or any MCP client) as an MCP server, then just ask:
 > "Crop these product shots to 4:5, warm them up and put the logo bottom-right."
 > "Cut the first 3 seconds of interview.mp4, add the music under it at 30% and burn in these captions."
 > "Make a 5-second animated title card that says SPRING DROP."
+> "Take the pauses out of my talking-head video, add pop-up captions and make a vertical version."
 
-Think of it as Photoshop, Premiere, After Effects and Audition rolled into 44 tools, with
+Think of it as Photoshop, Premiere, After Effects and Audition rolled into 65 tools, with
 plain JSON inputs instead of menus and sliders.
 
 ## Why it's built for AIs
@@ -28,28 +29,43 @@ plain JSON inputs instead of menus and sliders.
 | Area | Tools |
 |---|---|
 | Workspace | `workspace_info`, `project_open`, `media_list`, `media_import`, `media_probe`, `media_preview`, `history`, `list_operations`, `doctor` |
-| Photos | `image_edit`, `image_batch`, `image_create`, `image_composite`, `image_grid`, `image_remove_background`, `image_convert`, `image_analyze`, `image_compare` |
-| Video | `video_edit`, `video_trim`, `video_concat` (with transitions), `video_speed`, `video_reverse`, `video_add_audio` (replace, mix or duck), `video_extract_audio`, `video_extract_frames`, `video_from_images` (Ken Burns slideshows), `video_subtitles`, `video_export` (mp4, webm, mov, mkv, gif), `video_detect_scenes`, `video_split`, `video_stack`, `video_green_screen`, `timeline_render` |
-| Audio | `audio_edit`, `audio_mix`, `audio_concat`, `audio_generate`, `audio_analyze` (LUFS, peaks, silence), `audio_beats`, `audio_waveform` |
+| Photos | `image_edit`, `image_batch`, `image_create`, `image_composite`, `image_grid`, `image_remove_background`, `image_convert`, `image_analyze`, `image_compare`, `image_palette`, `image_export_sizes` (every social size in one go), `image_mask_preview` |
+| Video | `video_edit`, `video_trim`, `video_cut`, `video_concat` (with transitions), `video_speed`, `video_speed_ramp`, `video_reverse`, `video_loop` (incl. boomerang), `video_freeze_frame`, `video_add_audio` (replace, mix or duck), `video_extract_audio`, `video_extract_frames`, `video_thumbnails`, `video_from_images` (Ken Burns slideshows), `video_subtitles`, `video_export` (mp4, webm, mov, mkv, gif), `video_detect_scenes`, `video_split`, `video_stack`, `video_green_screen`, `video_batch`, `timeline_render` |
+| Smart editing | `video_jump_cut` (removes pauses), `video_montage` (cuts clips to the music's beat), `video_audiogram` (podcast clips with a live visualiser), `video_auto_captions`, `audio_transcribe` |
+| Audio | `audio_edit`, `audio_batch`, `audio_mix`, `audio_concat`, `audio_cut`, `audio_loop`, `audio_split_silence`, `audio_generate`, `audio_speak` (text to speech), `audio_voices`, `audio_analyze` (LUFS, peaks, silence), `audio_beats`, `audio_waveform`, `audio_spectrogram` |
 | Motion graphics | `motion_render` (keyframed scenes), `motion_preview`, `motion_template` |
 
-**Photo operations (28):** crop, resize, rotate, flip, pad, round_corners, adjust, levels, curves,
-auto_enhance, color_balance, filter (looks), lut (.cube files), blur (gaussian, box, motion, tilt-shift),
-sharpen, denoise, vignette, grain, pixelate, stylize, chroma_key, opacity, text, shape, gradient,
-overlay (with blend modes), remove_background, trim.
+**Photo operations (53):** crop, resize, rotate, flip, pad, round_corners, trim, smart_crop, fit_blur, perspective
+(keystone fixes), lens (distortion and chromatic aberration), mirror; adjust, levels, curves, auto_enhance,
+color_balance, white_balance, hsl (per-colour hue/saturation/lightness), split_tone, gradient_map, channel_mixer,
+replace_color, color_match (copy the look of another photo), dehaze, filter (looks), lut (.cube files);
+**masks and selective edits** (`selective` applies any edits only inside a rectangle, ellipse, gradient, brightness,
+colour or image mask, feathered); blur (gaussian, box, motion, tilt-shift), sharpen, denoise, heal (remove
+spots and small objects), redact (blur, pixelate or black-box faces/plates), vignette, grain, bloom, pixelate,
+halftone, threshold, glitch, stylize; text (auto-fits the frame), shape, gradient, overlay (blend modes),
+watermark (single or tiled), border, drop_shadow, outline, chroma_key, opacity, remove_background, mask_to_alpha.
 
-**Video operations (23):** crop, resize, rotate, flip, adjust, color_balance, filter, curves, lut, blur,
-sharpen, denoise, vignette, grain, pixelate, stabilize, fade, fps, text, overlay, volume, mute,
-normalize_audio. Transitions include fade, dissolve, wipes, slides, circleopen and the rest of FFmpeg's xfade set.
+**Video operations (42):** crop, resize, reframe (16:9 to 9:16 and back, with blur, crop or pad), rotate, flip,
+mirror, letterbox, zoom (slow push-in), shake, stabilize (two-pass when available); adjust, color_balance,
+white_balance, hsl, split_tone, curves, lut, filter, posterize; blur, sharpen, denoise, vignette, grain, pixelate,
+glow, chromatic_aberration, glitch, vhs, motion_blur, trails, edges, redact (blur moving regions); fade, fps,
+text, overlay (logos, picture-in-picture), timecode, progress_bar; volume, mute, normalize_audio. Transitions
+include fade, dissolve, wipes, slides, circleopen and the rest of FFmpeg's xfade set.
 
-**Audio operations (14):** volume, normalize, fade, tempo, pitch, eq, denoise, echo, compress,
-trim_silence, reverse, channels, sample_rate, lofi.
+**Audio operations (33):** volume, normalize, leveler, compress, limiter, gate, fade, tempo, pitch, speed (tape
+style), eq, denoise, repair (declick, declip, dehum), deesser, voice_enhance (one-call podcast polish), echo,
+reverb (room, hall, cathedral, plate), chorus, flanger, phaser, tremolo, vibrato, distortion, character voices
+(robot, underwater, megaphone, walkie-talkie, cave, chipmunk, monster), lofi, stereo_widen, pan, autopan (8D),
+remove_vocals (karaoke), trim_silence, reverse, channels, sample_rate.
 
-**Motion graphics:** text, shapes, images and video layers with keyframes on position, scale, rotation,
-opacity, colour, blur and text reveal; 14 easing curves; 13 in/out presets (fade, slides, pop, zoom, blur, typewriter, spin, drop, wipe);
-transparent output (.mov ProRes 4444 or .webm) for overlays. Templates: `title_card`, `lower_third`,
-`kinetic_text`, `typewriter`, `countdown`, `logo_reveal`, `quote`, `end_card`, in five styles
-(`dark`, `light`, `neon`, `cinematic`, `sakura`).
+**Motion graphics:** text, shapes, images, video, animated number counters, polygons and stars, progress rings,
+arrows and paths that draw themselves on, and particles (confetti, snow, sparkles, bubbles, embers, rain,
+hearts). Keyframes on position, scale, rotation, opacity, colour, blur, text reveal and progress; drop shadow
+and glow on any layer; 14 easing curves; 13 in/out presets (fade, slides, pop, zoom, blur, typewriter, spin,
+drop, wipe); transparent output (.mov ProRes 4444 or .webm) for overlays. 17 templates: `title_card`,
+`lower_third`, `kinetic_text`, `typewriter`, `countdown`, `logo_reveal`, `quote`, `end_card`, `stat_counter`,
+`subscribe`, `progress`, `callout`, `glitch_title`, `celebration`, `news_ticker`, `word_captions`, `shape_burst`,
+in five styles (`dark`, `light`, `neon`, `cinematic`, `sakura`).
 
 ## Install
 
@@ -83,6 +99,12 @@ Optional AI background removal (downloads a ~170 MB model the first time it runs
 pipx install ".[ai]"      # without it, remove_background uses a simple edge-colour method
 ```
 
+Optional speech-to-text for transcripts and automatic captions (the first run downloads the speech model):
+
+```bash
+pipx install ".[transcribe]"         # or both: pipx install ".[ai,transcribe]"
+```
+
 ## Add it to Claude
 
 **Claude Code**
@@ -99,6 +121,18 @@ If Claude Desktop can't find the command, use the full path that `which ai-media
 
 Any other MCP client works the same way: run `ai-media-toolkit` over stdio
 (`--transport streamable-http` or `sse` is also available).
+
+## Recipes
+
+The server also ships five ready-made recipes (MCP prompts). In Claude Code they show up as slash commands:
+
+| Recipe | What it does |
+|---|---|
+| `/mcp__ai-media-toolkit__talking_head_cleanup` | cuts the pauses, polishes the voice, adds pop-up captions and makes a vertical version |
+| `/mcp__ai-media-toolkit__social_pack` | turns one photo into correctly sized posts for each platform |
+| `/mcp__ai-media-toolkit__podcast_clip` | makes a vertical audiogram clip from a recording |
+| `/mcp__ai-media-toolkit__beat_montage` | cuts a folder of clips to the beat of a song |
+| `/mcp__ai-media-toolkit__product_photos` | gives a batch of product shots one clean, consistent look |
 
 ## Where files go
 
@@ -148,11 +182,16 @@ pytest
 ```
 
 The tests generate their own sample photos, clips, music and subtitles, then run every tool against them,
-including a real MCP session over stdio. All 105 pass on Linux with FFmpeg 6.1.
+including a real MCP session over stdio. All 235 pass on Linux with FFmpeg 6.1. Transcription and system
+voices are tested with stand-ins, because the test machine has neither a speech model nor a voice installed.
 
 ## Limits
 
-- No AI image or video generation, voice-over or speech-to-text. This toolkit edits media; it doesn't invent it.
+- No AI image or video generation. This toolkit edits media; it doesn't invent it.
+- Speech-to-text needs the optional `[transcribe]` install (`pipx install ".[transcribe]"`), and the first
+  transcription downloads the speech model once. Text-to-speech uses the computer's own voices, which sound
+  fine for drafts and scratch narration but aren't studio quality.
+- Pop-up captions and motion graphics are drawn frame by frame, so a long video takes a few minutes.
 - AI background removal needs the optional `[ai]` install; the built-in fallback works best on plain backgrounds.
 - Reversing a video loads it into memory, so it is limited to clips under 2 minutes.
 - Big renders take as long as FFmpeg takes; calls wait until the file is written.

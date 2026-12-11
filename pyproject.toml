@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ai-media-toolkit"
-version = "0.1.0"
+version = "0.2.0"
 description = "A no-UI photo, video, audio and motion-graphics editor built for AI agents, served over MCP."
 readme = "README.md"
 requires-python = ">=3.10"

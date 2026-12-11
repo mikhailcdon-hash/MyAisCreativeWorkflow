@@ -123,7 +123,7 @@ def audio_filters(ops: list[dict[str, Any]], duration: float, sample_rate: int) 
             raise MediaError(f"Each operation needs an 'op' key, got {op!r}")
         model = AUDIO_OPS.get(op["op"])
         if not model:
-            raise MediaError(f"Unknown audio op {op['op']!r}. Available: {', '.join(sorted(AUDIO_OPS))}")
+            raise MediaError(_unknown_audio(op['op']))
         try:
             p = model(**{k: v for k, v in op.items() if k != "op"})
         except ValidationError as e:
@@ -363,3 +363,12 @@ def _speed_model():
 
 
 from . import audio_extra  # noqa: E402,F401  (registers more ops)
+
+
+def _unknown_audio(name):
+    from .core import unknown_op_message
+    from . import audio_ops as _A, image_ops as _I, video_ops as _V
+
+    others = {"image": list(_I.IMAGE_OPS), "video": list(_V.VIDEO_OPS), "audio": list(_A.AUDIO_OPS)}
+    others.pop("audio")
+    return unknown_op_message("audio", name, list(AUDIO_OPS), others)

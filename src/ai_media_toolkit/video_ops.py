@@ -325,7 +325,7 @@ def apply_video_op(g: Graph, op: dict[str, Any], resolve: Resolver, tmp: TmpMake
     name = op["op"]
     model = VIDEO_OPS.get(name)
     if not model:
-        raise MediaError(f"Unknown video op {name!r}. Available: {', '.join(sorted(VIDEO_OPS))}")
+        raise MediaError(_unknown_video(name))
     try:
         p = model(**{k: v for k, v in op.items() if k != "op"})
     except ValidationError as e:
@@ -932,3 +932,12 @@ def timeline_json_schema_hint() -> str:
 
 
 from . import video_extra  # noqa: E402,F401  (registers more ops)
+
+
+def _unknown_video(name):
+    from .core import unknown_op_message
+    from . import audio_ops as _A, image_ops as _I, video_ops as _V
+
+    others = {"image": list(_I.IMAGE_OPS), "video": list(_V.VIDEO_OPS), "audio": list(_A.AUDIO_OPS)}
+    others.pop("video")
+    return unknown_op_message("video", name, list(VIDEO_OPS), others)

@@ -72,3 +72,25 @@ def test_real_stdio_session(tmp_path):
                 return len(names)
 
     assert asyncio.run(go()) >= 40
+
+
+def test_unknown_ops_suggest_the_right_one(call):
+    import pytest
+
+    with pytest.raises(Exception, match="Use adjust"):
+        call("image_edit", input="inputs/photo.jpg", operations=[{"op": "brightnes"}])
+    with pytest.raises(Exception, match="video operation"):
+        call("image_edit", input="inputs/photo.jpg", operations=[{"op": "vhs"}])
+    with pytest.raises(Exception, match="Did you mean 'reverb'"):
+        call("audio_edit", input="inputs/voice.wav", operations=[{"op": "reverbb"}])
+
+
+def test_recipe_prompts(server):
+    import asyncio
+
+    prompts = asyncio.run(server.list_prompts())
+    names = {p.name for p in prompts}
+    assert {"talking_head_cleanup", "social_pack", "podcast_clip", "beat_montage", "product_photos"} <= names
+    r = asyncio.run(server.get_prompt("podcast_clip", {"audio": "inputs/voice.wav", "title": "Ep 1"}))
+    text = r.messages[0].content.text
+    assert "video_audiogram" in text and "Ep 1" in text

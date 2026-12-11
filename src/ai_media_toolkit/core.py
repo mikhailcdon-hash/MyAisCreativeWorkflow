@@ -461,3 +461,39 @@ def parse_color(c: Any, default=(255, 255, 255, 255)) -> tuple[int, int, int, in
 def ffmpeg_color(c: Any) -> str:
     r, g, b, a = parse_color(c)
     return f"0x{r:02x}{g:02x}{b:02x}@{a / 255:.3f}"
+
+
+# words people (and AIs) often reach for, mapped to the operation that does it
+OP_HINTS = {
+    "brightness": "adjust", "contrast": "adjust", "saturation": "adjust", "exposure": "adjust", "gamma": "adjust",
+    "temperature": "white_balance", "tint": "white_balance", "warmth": "white_balance",
+    "grayscale": "filter (name: 'bw')", "greyscale": "filter (name: 'bw')", "black_and_white": "filter (name: 'bw')",
+    "sepia": "filter", "look": "filter", "preset": "filter", "colour_grade": "lut or filter", "color_grade": "lut or filter",
+    "scale": "resize", "zoom_in": "zoom (video) or crop", "aspect": "crop (aspect) or reframe (video)",
+    "logo": "overlay or watermark", "picture_in_picture": "overlay", "pip": "overlay", "caption": "text",
+    "title": "text", "subtitle": "text (or the video_subtitles tool)", "blur_faces": "redact", "censor": "redact",
+    "remove_object": "heal", "inpaint": "heal", "retouch": "heal", "speed_up": "tempo (audio) / video_speed tool",
+    "slow_motion": "video_speed tool", "loudness": "normalize", "noise_reduction": "denoise",
+    "bass": "eq", "treble": "eq", "highpass": "eq", "lowpass": "eq", "gain": "volume", "fade_in": "fade",
+    "fade_out": "fade", "karaoke": "remove_vocals", "robot": "character", "vertical": "reframe (video) or crop",
+}
+
+
+def unknown_op_message(kind: str, name: Any, available: list[str], elsewhere: Optional[dict[str, list[str]]] = None) -> str:
+    import difflib
+
+    msg = f"Unknown {kind} op {name!r}."
+    key = str(name).lower().replace("-", "_").replace(" ", "_")
+    hint = OP_HINTS.get(key)
+    close = difflib.get_close_matches(key, available, n=3, cutoff=0.6)
+    if not hint and not close:
+        near = difflib.get_close_matches(key, list(OP_HINTS), n=1, cutoff=0.8)
+        hint = OP_HINTS[near[0]] if near else None
+    if hint:
+        msg += f" Use {hint}."
+    elif close:
+        msg += f" Did you mean {', '.join(repr(c) for c in close)}?"
+    for other_kind, ops in (elsewhere or {}).items():
+        if key in ops:
+            msg += f" ({key!r} is a {other_kind} operation.)"
+    return msg + f" Available: {', '.join(sorted(available))}"

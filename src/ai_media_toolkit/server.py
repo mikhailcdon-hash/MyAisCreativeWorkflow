@@ -1137,6 +1137,48 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
             result.update(done("motion_template", {"name": name, "params": params}, [], [out]))
         return result
 
+    # ================================================================ recipes (MCP prompts)
+    # In Claude Code these appear as slash commands, e.g. /mcp__ai-media-toolkit__talking_head_cleanup
+
+    @mcp.prompt()
+    def talking_head_cleanup(video: str, vertical: bool = True) -> str:
+        """Clean up a talking-head / tutorial video: cut pauses, polish voice, captions, optional vertical."""
+        return (f"Edit {video} with the ai-media-toolkit tools. 1) video_jump_cut to remove pauses. 2) Preview it with "
+                "media_preview. 3) video_extract_audio, audio_edit with voice_enhance, then video_add_audio "
+                "(mode replace) to put the polished voice back. 4) video_auto_captions style pop (if transcription "
+                "isn't installed, say so and skip). "
+                + ("5) video_edit with reframe aspect 9:16 mode blur for a vertical version. " if vertical else "")
+                + "Show me a preview of each result and tell me the before and after length.")
+
+    @mcp.prompt()
+    def social_pack(image: str, text: str = "") -> str:
+        """Turn one photo into posts for every platform."""
+        return (f"Using ai-media-toolkit: auto_enhance {image}, then image_export_sizes with mode smart_crop for "
+                "instagram_square, instagram_portrait, instagram_story, youtube_thumbnail, x_post and linkedin_post"
+                + (f", then add the text '{text}' to each with a readable shadow" if text else "")
+                + ". Show me an image_grid of all of them.")
+
+    @mcp.prompt()
+    def podcast_clip(audio: str, title: str = "", cover: str = "") -> str:
+        """Make a shareable audiogram clip from a podcast or voice recording."""
+        return (f"Using ai-media-toolkit: audio_edit {audio} with voice_enhance, then video_audiogram with style "
+                f"bars, 1080x1920" + (f", title '{title}'" if title else "") + (f", image {cover}" if cover else "")
+                + ". Preview a frame and tell me the length.")
+
+    @mcp.prompt()
+    def beat_montage(clips: str, music: str, vertical: bool = False) -> str:
+        """Cut a montage of clips to the beat of a song."""
+        size = "width 1080, height 1920" if vertical else "width 1920, height 1080"
+        return (f"Using ai-media-toolkit: video_montage with clips {clips}, music {music}, beats_per_cut 2, {size}. "
+                "Preview the result. If cuts feel too fast or slow, change beats_per_cut and render again.")
+
+    @mcp.prompt()
+    def product_photos(folder: str = "inputs/*.jpg", logo: str = "") -> str:
+        """Batch-edit product photos to a clean, consistent look."""
+        return (f"Using ai-media-toolkit image_batch on {folder}: white_balance (gray_world, strength 0.6), auto_enhance, crop aspect 4:5, "
+                "sharpen lightly" + (f", watermark with path {logo} at 0.8 opacity" if logo else "")
+                + ". Then image_grid the results so I can compare them.")
+
     return mcp
 
 

@@ -1048,7 +1048,7 @@ def apply_op(im: Image.Image, op: dict[str, Any], resolve: Callable[[str], Path]
     name = op["op"]
     spec = IMAGE_OPS.get(name)
     if not spec:
-        raise MediaError(f"Unknown image op {name!r}. Available: {', '.join(sorted(IMAGE_OPS))}")
+        raise MediaError(_unknown_image(name))
     params = {k: v for k, v in op.items() if k != "op"}
     try:
         p = spec.model(**params)
@@ -1107,3 +1107,12 @@ def save_image(im: Image.Image, path: Path, quality: int = 92) -> Path:
 
 
 from . import image_extra  # noqa: E402,F401  (registers more ops)
+
+
+def _unknown_image(name):
+    from .core import unknown_op_message
+    from . import audio_ops as _A, image_ops as _I, video_ops as _V
+
+    others = {"image": list(_I.IMAGE_OPS), "video": list(_V.VIDEO_OPS), "audio": list(_A.AUDIO_OPS)}
+    others.pop("image")
+    return unknown_op_message("image", name, list(IMAGE_OPS), others)
