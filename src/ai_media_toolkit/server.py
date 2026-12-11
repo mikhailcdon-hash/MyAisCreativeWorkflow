@@ -532,9 +532,12 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
                    preset: str = "medium") -> dict[str, Any]:
         """Edit a video with a pipeline of operations, rendered in one pass. Optional start/end trims first.
         Ops: crop (incl. aspect '9:16'), resize, rotate, flip, adjust, color_balance, filter (looks), curves,
-        lut, blur, sharpen, denoise, vignette, grain, pixelate, stabilize, fade, fps, text (styled titles with
-        start/end/fade), overlay (logo/image/video picture-in-picture, optional chroma_key), volume, mute,
-        normalize_audio. See list_operations('video'). quality = CRF (lower is better, 18 is near-lossless).
+        lut, blur, sharpen, denoise, vignette, grain, pixelate, stabilize (two-pass vidstab when available), fade,
+        fps, text (styled titles with start/end/fade), overlay (logo/image/video picture-in-picture, optional
+        chroma_key), volume, mute, normalize_audio, reframe (16:9 -> 9:16 with blurred fill / smart crop / pad),
+        zoom (animated punch-in), shake, mirror, letterbox, hsl, split_tone, white_balance, posterize, glow,
+        chromatic_aberration, glitch, vhs, motion_blur, trails, edges, redact (blur boxes), timecode,
+        progress_bar. See list_operations('video'). quality = CRF (lower is better, 18 is near-lossless).
         Output .mp4 (default), .mov, .mkv or .webm."""
         src = res(input)
         out = ws.output_path(output, stem=src.name, op="edit", ext=".mp4", inputs=[src])
@@ -581,6 +584,80 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         out = ws.output_path(output, stem=src.name, op="reverse", ext=".mp4", inputs=[src])
         V.reverse(src, out)
         return done("video_reverse", {}, [src], [out])
+
+    @mcp.tool()
+    def video_batch(inputs: list[str], operations: list[dict[str, Any]], output_folder: Optional[str] = None,
+                    quality: int = 20, preset: str = "medium") -> dict[str, Any]:
+        """Apply the same video_edit pipeline to many clips (glob patterns like 'inputs/*.mp4' allowed).
+        Outputs go to outputs/ (or outputs/<output_folder>/)."""
+        from . import video_extra as VX  # noqa: F401
+
+        paths: list[Path] = []
+        for pat in inputs:
+            hits = sorted(glob.glob(str(ws.project_dir / pat))) if any(c in pat for c in "*?[") else []
+            paths += [Path(h) for h in hits] if hits else [res(pat)]
+        if not paths:
+            raise MediaError("No input clips matched")
+        outs, errors = [], []
+        for src in paths:
+            try:
+                name = f"{output_folder}/{src.stem}.mp4" if output_folder else None
+                out = ws.output_path(name, stem=src.name, op="batch", ext=".mp4", inputs=[src])
+                out.parent.mkdir(parents=True, exist_ok=True)
+                V.edit_video(src, out, operations, res, ws.tmp_file, crf=quality, preset=preset)
+                outs.append(out)
+            except MediaError as e:
+                errors.append({"input": str(src), "error": str(e)[:300]})
+        return done("video_batch", {"operations": operations}, paths, outs, errors=errors)
+
+    @mcp.tool()
+    def video_freeze_frame(input: str, time: float, duration: float = 2.0, output: Optional[str] = None) -> dict[str, Any]:
+        """Hold the frame at `time` seconds for `duration` seconds (the classic freeze-frame / 'record scratch'),
+        then carry on. Audio pauses (silence) during the hold."""
+        from . import video_extra as VX
+
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="freeze", ext=".mp4", inputs=[src])
+        VX.freeze_frame(src, out, time, duration)
+        return done("video_freeze_frame", {"time": time, "duration": duration}, [src], [out])
+
+    @mcp.tool()
+    def video_loop(input: str, count: int = 2, duration: Optional[float] = None, boomerang: bool = False,
+                   output: Optional[str] = None) -> dict[str, Any]:
+        """Repeat a clip `count` times or until `duration` seconds. boomerang=true plays forward then backward
+        (each forward+back pair is one loop)."""
+        from . import video_extra as VX
+
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="boomerang" if boomerang else "loop", ext=".mp4", inputs=[src])
+        VX.loop(src, out, count=count, duration=duration, boomerang=boomerang)
+        return done("video_loop", {"count": count, "duration": duration, "boomerang": boomerang}, [src], [out])
+
+    @mcp.tool()
+    def video_speed_ramp(input: str, segments: list[dict[str, Any]], keep_audio: bool = True,
+                         output: Optional[str] = None) -> dict[str, Any]:
+        """Speed ramps: different speeds for different parts, e.g.
+        [{"start": 2, "end": 3.5, "speed": 0.25}, {"start": 6, "end": 9, "speed": 3}].
+        Gaps stay at normal speed. Audio keeps its pitch (keep_audio=false drops it)."""
+        from . import video_extra as VX
+
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="ramp", ext=".mp4", inputs=[src])
+        try:
+            VX.speed_ramp(src, out, segments, keep_audio)
+        except ValueError as e:  # pydantic validation of segments
+            raise MediaError(f"Bad segments: {e}") from None
+        return done("video_speed_ramp", {"segments": segments}, [src], [out])
+
+    @mcp.tool()
+    def video_thumbnails(input: str, count: int = 3, width: int = 1280) -> dict[str, Any]:
+        """Pick the best-looking representative frames (sharp, typical of each part of the video) as JPGs,
+        e.g. to choose a cover image or YouTube thumbnail base."""
+        from . import video_extra as VX
+
+        src = res(input)
+        outs = VX.best_thumbnails(src, ws.outputs_dir, src.stem, count=count, width=width)
+        return done("video_thumbnails", {"count": count}, [src], outs)
 
     @mcp.tool()
     def video_add_audio(video: str, audio: str, mode: str = "replace", audio_volume: float = 1.0,

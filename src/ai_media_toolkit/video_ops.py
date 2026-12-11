@@ -316,6 +316,9 @@ class Graph:
         return args, ";".join(self.parts), aout
 
 
+EXTRA_HANDLERS: dict[type, Callable[..., None]] = {}  # filled by video_extra
+
+
 def apply_video_op(g: Graph, op: dict[str, Any], resolve: Resolver, tmp: TmpMaker) -> None:
     if not isinstance(op, dict) or "op" not in op:
         raise MediaError(f"Each operation must be an object with an 'op' key, got {op!r}")
@@ -327,6 +330,10 @@ def apply_video_op(g: Graph, op: dict[str, Any], resolve: Resolver, tmp: TmpMake
         p = model(**{k: v for k, v in op.items() if k != "op"})
     except ValidationError as e:
         raise MediaError(f"Bad params for video op '{name}': {e.errors(include_url=False)}") from None
+    handler = EXTRA_HANDLERS.get(type(p))
+    if handler:
+        handler(g, p, resolve, tmp)
+        return
 
     if isinstance(p, VCrop):
         if p.aspect:
@@ -922,3 +929,6 @@ def timeline_json_schema_hint() -> str:
         "audio": [{"path": "music.mp3", "start": 0, "volume": 0.6, "fade_in": 1, "fade_out": 2}],
         "keep_clip_audio": True,
     }, indent=1)
+
+
+from . import video_extra  # noqa: E402,F401  (registers more ops)

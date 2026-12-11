@@ -20,7 +20,7 @@ VOPS = {
     "vignette": {"strength": 0.6},
     "grain": {"amount": 0.3},
     "pixelate": {"block_size": 12},
-    "stabilize": {},
+    "stabilize": {"method": "auto"},
     "fade": {"fade_in": 0.5, "fade_out": 0.5},
     "fps": {"fps": 24},
     "text": {"text": "Title", "size": 48, "start": 0.5, "end": 3, "fade": 0.3, "anchor": "top", "background": [0, 0, 0, 120]},
@@ -28,6 +28,25 @@ VOPS = {
     "volume": {"db": -6},
     "mute": {},
     "normalize_audio": {"target_lufs": -16},
+    "reframe": {"aspect": "9:16", "mode": "blur"},
+    "zoom": {"zoom_from": 1, "zoom_to": 1.6, "start": 0.5, "end": 3, "focus_x": 0.3},
+    "shake": {"amount": 10, "start": 1, "end": 2},
+    "mirror": {"mode": "left"},
+    "letterbox": {"aspect": "2.39:1"},
+    "hsl": {"blues": {"hue": 30, "saturation": 0.5}, "reds": {"saturation": -0.5}},
+    "split_tone": {"amount": 0.6},
+    "white_balance": {"temperature": 4500},
+    "posterize": {"levels": 4},
+    "glow": {"radius": 15, "amount": 0.6},
+    "chromatic_aberration": {"amount": 8},
+    "glitch": {"amount": 0.8},
+    "vhs": {"amount": 0.8},
+    "motion_blur": {"frames": 4},
+    "trails": {"decay": 0.95},
+    "edges": {"style": "sketch"},
+    "redact": {"regions": [{"x": 100, "y": 80, "width": 160, "height": 120, "start": 1, "end": 3}], "style": "pixelate"},
+    "timecode": {"style": "clock", "anchor": "bottom_right"},
+    "progress_bar": {"height": 8},
 }
 
 
@@ -48,6 +67,8 @@ def test_video_op(call, name):
         assert info["width"] < info["height"]
     if name == "rotate":
         assert (info["width"], info["height"]) == (360, 640)
+    if name == "reframe":
+        assert info["width"] < info["height"]
 
 
 def test_chained_edit_with_trim(call):
