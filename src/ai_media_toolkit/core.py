@@ -476,7 +476,8 @@ OP_HINTS = {
     "remove_object": "heal", "inpaint": "heal", "retouch": "heal", "speed_up": "tempo (audio) / video_speed tool",
     "slow_motion": "video_speed tool", "loudness": "normalize", "noise_reduction": "denoise",
     "bass": "eq", "treble": "eq", "highpass": "eq", "lowpass": "eq", "gain": "volume", "fade_in": "fade",
-    "fade_out": "fade", "karaoke": "remove_vocals", "robot": "character", "vertical": "reframe (video) or crop",
+    "fade_out": "fade", "karaoke": "remove_vocals", "robot": "character", "vertical": "reframe (video) or crop", "auto_reframe": "the video_auto_reframe tool",
+    "track": "the video_auto_reframe tool", "follow_subject": "the video_auto_reframe tool",
 }
 
 

@@ -8,7 +8,7 @@ You add it to Claude (or any MCP client) as an MCP server, then just ask:
 > "Make a 5-second animated title card that says SPRING DROP."
 > "Take the pauses out of my talking-head video, add pop-up captions and make a vertical version."
 
-Think of it as Photoshop, Premiere, After Effects and Audition rolled into 68 tools, with
+Think of it as Photoshop, Premiere, After Effects and Audition rolled into 69 tools, with
 plain JSON inputs instead of menus and sliders.
 
 ## Why it's built for AIs
@@ -31,7 +31,7 @@ plain JSON inputs instead of menus and sliders.
 | Workspace | `workspace_info`, `project_open`, `media_list`, `media_import`, `media_probe`, `media_preview`, `history`, `list_operations`, `doctor` |
 | Photos | `image_edit`, `image_batch`, `image_create`, `image_composite`, `image_grid`, `image_remove_background`, `image_convert`, `image_analyze`, `image_compare`, `image_palette`, `image_export_sizes` (every social size in one go), `image_mask_preview` |
 | Video | `video_edit`, `video_trim`, `video_cut`, `video_concat` (with transitions), `video_speed`, `video_speed_ramp`, `video_reverse`, `video_loop` (incl. boomerang), `video_freeze_frame`, `video_add_audio` (replace, mix or duck), `video_extract_audio`, `video_extract_frames`, `video_thumbnails`, `video_from_images` (Ken Burns slideshows), `video_subtitles`, `video_export` (mp4, webm, mov, mkv, gif), `video_detect_scenes`, `video_split`, `video_stack`, `video_green_screen`, `video_batch`, `timeline_render` |
-| Smart editing | `video_jump_cut` (removes pauses), `video_montage` (cuts clips to the music's beat), `video_audiogram` (podcast clips with a live visualiser), `video_auto_captions`, `audio_transcribe` |
+| Smart editing | `video_auto_reframe` (landscape to vertical with a crop that follows the people and action, jumping only at scene cuts), `video_jump_cut` (removes pauses), `video_montage` (cuts clips to the music's beat), `video_audiogram` (podcast clips with a live visualiser), `video_auto_captions`, `audio_transcribe` |
 | Colour | `color_match` (make one shot, photo or video, match another's colours), `lut_create` (turn any photo colour edit into a .cube LUT for Premiere, Resolve, Final Cut or phones), `lut_from_example` (learn a LUT from an original and a graded copy) |
 | Audio | `audio_edit`, `audio_batch`, `audio_mix`, `audio_concat`, `audio_cut`, `audio_loop`, `audio_split_silence`, `audio_generate`, `audio_speak` (text to speech), `audio_voices`, `audio_analyze` (LUFS, peaks, silence), `audio_beats`, `audio_waveform`, `audio_spectrogram` |
 | Motion graphics | `motion_render` (keyframed scenes), `motion_preview`, `motion_template` |
@@ -184,7 +184,7 @@ pytest
 ```
 
 The tests generate their own sample photos, clips, music and subtitles, then run every tool against them,
-including a real MCP session over stdio. All 247 pass on Linux with FFmpeg 6.1. Transcription and system
+including a real MCP session over stdio. All 249 pass on Linux with FFmpeg 6.1. Transcription and system
 voices are tested with stand-ins, because the test machine has neither a speech model nor a voice installed.
 
 ## Limits

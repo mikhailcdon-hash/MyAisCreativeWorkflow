@@ -4,7 +4,7 @@ match one shot's colours to a reference (image or video), and apply image colour
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 import numpy as np
 from PIL import Image

@@ -1088,6 +1088,24 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         A.waveform(src, out, width, height, color)
         return done("audio_waveform", {}, [src], [out])
 
+    @mcp.tool()
+    def video_auto_reframe(input: str, aspect: str = "9:16", width: Optional[int] = None,
+                           height: Optional[int] = None, follow: str = "auto", smoothness: float = 1.0,
+                           output: Optional[str] = None, quality: int = 18) -> dict[str, Any]:
+        """Turn a landscape video into a vertical one (or the other way round) with a crop that follows the
+        action, like a camera operator: it tracks people and movement, glides smoothly inside each shot and
+        jumps only at scene cuts. follow: auto | people | motion | center. smoothness = seconds of smoothing
+        (higher = calmer camera). width/height set the output size (e.g. width 1080 for 1080x1920).
+        For a fixed crop or a blurred background instead, use video_edit's reframe op."""
+        from . import reframe_track as RT
+
+        src = res(input)
+        out = ws.output_path(output, stem=src.name, op="reframed", ext=".mp4", inputs=[src])
+        info = RT.auto_reframe(src, out, ws.tmp_file, aspect=aspect, width=width, height=height,
+                               smoothness=smoothness, follow=follow, crf=quality)
+        return done("video_auto_reframe", {"aspect": aspect, "follow": follow, "smoothness": smoothness}, [src],
+                    [out], tracking=info)
+
     # ================================================================ colour (LUTs)
 
     @mcp.tool()
@@ -1210,10 +1228,10 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         """Clean up a talking-head / tutorial video: cut pauses, polish voice, captions, optional vertical."""
         return (f"Edit {video} with the ai-media-toolkit tools. 1) video_jump_cut to remove pauses. 2) Preview it with "
                 "media_preview. 3) video_extract_audio, audio_edit with voice_enhance, then video_add_audio "
-                "(mode replace) to put the polished voice back. 4) video_auto_captions style pop (if transcription "
-                "isn't installed, say so and skip). "
-                + ("5) video_edit with reframe aspect 9:16 mode blur for a vertical version. " if vertical else "")
-                + "Show me a preview of each result and tell me the before and after length.")
+                "(mode replace) to put the polished voice back. "
+                + ("4) video_auto_reframe aspect 9:16 width 1080, so the crop follows the speaker. " if vertical else "")
+                + "Then video_auto_captions style pop on the latest version (if transcription isn't installed, say so "
+                "and skip). Show me a preview of each result and tell me the before and after length.")
 
     @mcp.prompt()
     def social_pack(image: str, text: str = "") -> str:
