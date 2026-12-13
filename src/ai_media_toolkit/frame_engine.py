@@ -60,7 +60,7 @@ def _is_kf(v: Any) -> bool:
 
 
 def has_keyframes(obj: Any) -> bool:
-    if _is_kf(obj):
+    if _is_kf(obj) or (isinstance(obj, dict) and "expression" in obj):
         return True
     if isinstance(obj, dict):
         return any(has_keyframes(v) for v in obj.values())
@@ -88,18 +88,42 @@ def _kf_value(spec: Any, t: float) -> Any:
     return keys[-1]["v"]
 
 
-def at_time(obj: Any, t: float) -> Any:
-    """Replace every keyframed value in obj by its value at time t."""
+def _expr_value(spec: dict, t: float, extra: Optional[dict] = None) -> Any:
+    from . import expressions as EX
+
+    keys = spec.get("keyframes")
+    fn = (lambda tt: _kf_value(keys, tt)) if keys else None
+    value = fn(t) if fn else spec.get("value")
+    times = [float(k["t"]) for k in keys] if keys else []
+    return EX.evaluate(spec["expression"], t, value, keys=fn, key_times=times,
+                       extra={**(extra or {}), "seed": spec.get("seed", 0)})
+
+
+def at_time(obj: Any, t: float, extra: Optional[dict] = None) -> Any:
+    """Replace every keyframed value or expression in obj by its value at time t."""
+    from . import expressions as EX
+
+    if EX.is_expr(obj):
+        return _expr_value(obj, t, extra)
     if _is_kf(obj):
         return _kf_value(obj, t)
     if isinstance(obj, dict):
-        return {k: at_time(v, t) for k, v in obj.items()}
+        return {k: at_time(v, t, extra) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [at_time(v, t) for v in obj]
+        return [at_time(v, t, extra) for v in obj]
     return obj
 
 
 def check_keyframes(obj: Any, where: str = "grade") -> None:
+    from . import expressions as EX
+
+    if isinstance(obj, dict) and "expression" in obj:
+        if not EX.is_expr(obj):
+            raise MediaError(f"{where}: an expression takes only expression, keyframes, value and seed.")
+        EX.compile_expr(obj["expression"])
+        if obj.get("keyframes"):
+            check_keyframes(obj["keyframes"], where)
+        return
     if _is_kf(obj):
         keys = obj["keyframes"] if isinstance(obj, dict) else obj
         for k in keys:

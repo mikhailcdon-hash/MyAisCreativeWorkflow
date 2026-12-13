@@ -114,7 +114,8 @@ def _rel(v: Any, full: float) -> float:
 
 # ------------------------------------------------------------------ layer evaluation
 
-def layer_state(layer: dict[str, Any], t: float, W: int, H: int) -> Optional[dict[str, Any]]:
+def layer_state(layer: dict[str, Any], t: float, W: int, H: int, *, index: int = 1,
+                fps: float = 30.0) -> Optional[dict[str, Any]]:
     start = float(layer.get("start", 0))
     end = float(layer.get("end", 1e9))
     if t < start or t >= end:
@@ -125,6 +126,30 @@ def layer_state(layer: dict[str, Any], t: float, W: int, H: int) -> Optional[dic
         if prop not in ANIMATABLE:
             raise MediaError(f"Property {prop!r} cannot be animated. Animatable: {', '.join(sorted(ANIMATABLE))}")
         if not keys:
+            continue
+        if isinstance(keys, str):
+            keys = {"expression": keys}
+        if isinstance(keys, dict) and "expression" in keys:
+            # an After Effects style expression, on top of the keyframes or the plain value if any
+            spec = dict(keys)
+            full = W if prop in ("x", "width") else H
+            if spec.get("keyframes"):
+                ks = spec["keyframes"]
+                if prop in ("x", "y", "width", "height"):
+                    ks = [{**k, "v": _rel(k["v"], full)} for k in ks]
+                kfun = (lambda kk: (lambda tt: eval_keys(kk, tt)))(ks)
+                base, times = kfun(lt), [float(k["t"]) for k in ks]
+            else:
+                kfun, times = None, []
+                base = layer.get(prop, {"opacity": 1.0, "scale": 1.0, "rotation": 0.0, "x": W / 2, "y": H / 2,
+                                        "scale_x": 1.0, "scale_y": 1.0, "blur": 0.0, "reveal": 1.0}.get(prop))
+                if prop in ("x", "y", "width", "height") and base is not None:
+                    base = _rel(base, full)
+            from . import expressions as EX
+
+            st[prop] = EX.evaluate(spec["expression"], lt, base, keys=kfun, key_times=times,
+                                   extra={"index": index, "fps": fps, "width": W, "height": H,
+                                          "seed": spec.get("seed", index)})
             continue
         if prop in ("x", "y", "width"):
             full = W if prop in ("x", "width") else H
@@ -475,7 +500,7 @@ class Renderer:
 
     def _placed(self, k: int, layer: dict[str, Any], t: float) -> Optional[tuple[Image.Image, int, int]]:
         """The layer's finished sprite (effects, mask, transform, shadow) and where it goes, or None."""
-        st = layer_state(layer, t, self.W, self.H)
+        st = layer_state(layer, t, self.W, self.H, index=k + 1, fps=self.fps)
         if st is None:
             return None
         st["_fps"] = self.fps

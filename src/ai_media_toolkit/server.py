@@ -19,6 +19,7 @@ from . import audio_ops as A
 from . import image_ops as I
 from . import motion as M
 from . import motion_extra as MX
+from . import nodes as NODES
 from . import timeline as T
 from . import video_ops as V
 from .core import (IMAGE_EXTS, RAW_EXTS, MediaError, Workspace, ffmpeg_has_filter, find_font, find_tools, kind_of, load_font,
@@ -695,6 +696,8 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         (e.g. {"kind":"color","color":"#d9a07a","tolerance":0.15} for skin, {"kind":"luminance","low":0.7} for
         highlights), "track": true = the window follows what is under it, "mix": 0-1 strength, "enabled"}.
         ANY number can be keyframed: {"keyframes":[{"t":0,"v":0},{"t":2,"v":0.6,"ease":"ease_in_out"}]}
+        or driven by an expression like After Effects': {"expression": "0.3 + 0.1*sin(time*4)"}, optionally with
+        keyframes or a plain "value" to work from (see motion_render for the functions)
         (t = seconds from the start of the output). preview_at = seconds: grade just that frame and return it
         as an image to check before the full render. Size-changing ops (crop, resize, rotate) belong in video_edit.
         Slower than video_edit (frame by frame), so use video_edit for simple whole-frame looks."""
@@ -1509,6 +1512,32 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         return MCPImage(data=buf.getvalue(), format="jpeg")
 
     @mcp.tool()
+    def audio_spectral_edit(input: str, selections: Optional[list[dict[str, Any]]] = None,
+                            find_tones: bool = False, output: Optional[str] = None) -> dict[str, Any]:
+        """Spectral editing, like Audition's spectral frequency display or iZotope RX: change one sound by its
+        time AND pitch, leaving everything else alone. Look first with audio_spectrogram, then give
+        selections: [{start, end (seconds), low_hz, high_hz, action, db}], where action is
+        remove (turn the box down, db default -60), gain (db -80..+24), repair (paint out a short sound such as a
+        cough, click, phone buzz or chair squeak, up to 2 s, rebuilding it from the sound around it) or keep_only
+        (keep the box, turn the rest of that stretch down). Leave out start/end for the whole file and
+        low_hz/high_hz for all pitches. soft_ms / soft_hz soften the edges (15 ms and 5% by default).
+        find_tones=true: list steady pitches that sit above their surroundings all the way through (mains hum
+        at 50/60 Hz and its multiples, a whine, a fridge) so they can be removed with narrow selections.
+        Works on audio files and on the sound of videos (the picture is copied untouched)."""
+        from . import spectral as SP
+
+        src = res(input)
+        if find_tones and not selections:
+            return {"ok": True, "tones": SP.find_tones(src)}
+        ext = src.suffix.lower() if src.suffix.lower() in (".wav", ".flac", ".mp3", ".m4a", ".ogg", ".mp4", ".mov",
+                                                           ".mkv", ".webm") else ".wav"
+        out = ws.output_path(output, stem=src.name, op="spectral", ext=ext, inputs=[src])
+        info = SP.edit(src, out, selections or [])
+        if find_tones:
+            info["tones_before"] = SP.find_tones(src)
+        return done("audio_spectral_edit", {"selections": selections}, [src], [out], **info)
+
+    @mcp.tool()
     def audio_mix(tracks: list[dict[str, Any]], duration: Optional[float] = None, output: Optional[str] = None,
                   master_operations: Optional[list[dict[str, Any]]] = None,
                   loudness: Optional[float] = None) -> dict[str, Any]:
@@ -1744,7 +1773,7 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         {width, height, fps, duration, background (colour | {gradient:[..]} | {image} | {video}), transparent,
         layers:[{type: text|rect|ellipse|line|image|video|counter|polygon|ring|arrow|path|particles, start, end, x, y (px or '50%'), anchor_point,
         text/size/color/font/bold/stroke..., width/height/radius, scale, rotation, opacity, blur,
-        in:{preset, duration}, out:{preset, duration}, animate:{prop:[{t, v, ease}]}, blend_mode,
+        in:{preset, duration}, out:{preset, duration}, animate:{prop:[{t, v, ease}] or an expression}, blend_mode,
         drop_shadow:{color, offset, blur}, glow:{color, radius, strength},
         operations: [photo ops on this layer, any number keyframed {"keyframes":[{t,v}]}] (effects, like After
         Effects' effect stack), mask: mask or list in the layer's own px/'%' (keyframes allowed),
@@ -1756,6 +1785,11 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         animate x/y (t from the layer start).
         counter = animated number; polygon = shapes/stars; ring = progress ring; arrow/path = lines that draw on
         (animate progress 0-1); particles = confetti/snow/sparkles/bubbles/embers/rain/hearts.
+        Expressions (like After Effects'): animate:{prop: "wiggle(2, 20)"} or {prop: {"keyframes": [...],
+        "expression": "loop_out('pingpong')"}}. Names: time, value (the keyframed/plain value now), frame, fps,
+        index, width, height; functions wiggle(freq, amount, octaves), loop_out/loop_in(cycle|pingpong|offset|
+        continue|hold), linear/ease/ease_in/ease_out(t, t0, t1, v0, v1), value_at(t), random(a, b), noise(x),
+        clamp, sin, cos, sqrt, abs, min, max and other maths. Values like position can be lists: value + [10, 0].
         See list_operations('motion') for every option, presets and easings. Output .mp4, .mov/.webm (transparent) or .gif."""
         out = ws.output_path(output, stem="motion", op="render", ext=".mp4")
         M.render(scene, out, res, ws.tmp_file, crf=quality)
@@ -1770,6 +1804,44 @@ def build_server(workspace: Optional[Workspace] = None) -> Any:
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=85)
         return MCPImage(data=buf.getvalue(), format="jpeg")
+
+    @mcp.tool()
+    def node_composite(comp: dict[str, Any], output: Optional[str] = None, quality: int = 18,
+                       preview_time: Optional[float] = None, preview_node: Optional[str] = None,
+                       max_size: int = 960) -> Any:
+        """Node-based compositing, like DaVinci Resolve's Fusion page or Nuke: name nodes, wire them by name,
+        and render the output node for every frame. Comp JSON: {width, height, fps, duration (left out = the
+        longest video, or a still when there is no video), nodes: {name: node}, output: name}.
+        Node types:
+        media {path, fit fill|contain|stretch|none, source_start, loop} (image or video);
+        color {color} (a solid);
+        effect {input, operations: [any photo op, keyframes allowed]} (e.g. chroma_key, adjust, blur, lut,
+        aces_transform);
+        transform {input, x, y (px or '%'), scale, scale_x, scale_y, rotation, opacity} (keyframes allowed);
+        merge {background, foreground, blend normal|multiply|screen|overlay|add|..., opacity, mask (a node used
+        as a matte), mask_channel alpha|luma, mask_invert};
+        matte {input, matte, channel alpha|luma, invert} (set one node's transparency from another);
+        mask {input, mask: shape mask(s) as in photo masks, invert};
+        blur_matte {input, radius} (soften the alpha edge).
+        One node can feed many others, so a key or a matte made once can be used in several branches.
+        Any number can be keyframed or an expression, as in video_grade.
+        preview_time renders ONE frame (of preview_node, or the output) and returns it as an image.
+        Output .mp4, .mov/.webm (keeps transparency) or .png for a still."""
+        if preview_time is not None:
+            tmp = ws.tmp_file(".jpg")
+            NODES.preview(comp, tmp, res, float(preview_time), preview_node)
+            im = Image.open(tmp)
+            im.thumbnail((max_size, max_size))
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, "JPEG", quality=85)
+            return MCPImage(data=buf.getvalue(), format="jpeg")
+        ext = ".mp4" if comp.get("duration") or any(
+            isinstance(n, dict) and n.get("type") == "media" and not str(n.get("path", "")).lower().endswith(
+                (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".avif"))
+            for n in (comp.get("nodes") or {}).values()) else ".png"
+        out = ws.output_path(output, stem="comp", op="nodes", ext=ext)
+        info = NODES.render(comp, out, res, crf=quality)
+        return done("node_composite", {"comp": comp, **info}, [], [out])
 
     @mcp.tool()
     def motion_template(name: str, params: Optional[dict[str, Any]] = None, render: bool = True,
